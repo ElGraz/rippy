@@ -63,6 +63,7 @@ impl CdDevice {
     }
 
     /// Open the underlying CD-DA device and initialize paranoia support.
+    #[must_use]
     pub fn open(&mut self) -> Result<()> {
         if self.is_open {
             return Ok(());
@@ -91,6 +92,7 @@ impl CdDevice {
         Ok(())
     }
 
+    #[must_use]
     pub fn track_count(&mut self) -> Result<u32> {
         self.ensure_open()?;
         let total = unsafe { cdio_cddap_tracks(self.drive) };
@@ -116,11 +118,13 @@ impl CdDevice {
         Ok(lba)
     }
 
+    #[must_use]
     pub fn track_first_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
         Self::read_lba(self, track, cdio_cddap_track_firstsector)
     }
 
+    #[must_use]
     pub fn track_last_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
         Self::read_lba(self, track, cdio_cddap_track_lastsector)

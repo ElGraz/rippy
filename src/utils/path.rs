@@ -1,7 +1,28 @@
 /// Sanitize a string for use in file/directory names.
-/// Replaces characters that are invalid or problematic in filesystem paths with underscores.
+/// Replaces characters that are invalid or problematic in filesystem paths with underscores,
+/// strips control characters, and trims trailing whitespace/periods.
 pub fn sanitize(s: &str) -> String {
-    s.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
+    let result: String = s
+        .chars()
+        .filter_map(|c| {
+            // Strip control characters entirely
+            if (c as u32) < 0x20 {
+                return None;
+            }
+            // Avoid invalid chars and simplify the filename
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                Some('_')
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    // Trim trailing whitespace and periods (problematic on some filesystems)
+    let result = result.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+    if result.is_empty() {
+        return "_".into();
+    }
+    result.to_string()
 }
 
 #[cfg(test)]
@@ -38,7 +59,28 @@ mod tests {
 
     #[test]
     fn empty_string() {
-        assert_eq!(sanitize(""), "");
+        // Empty string becomes "_"
+        assert_eq!(sanitize(""), "_");
+    }
+
+    #[test]
+    fn control_chars_stripped() {
+        assert_eq!(sanitize("foo\x00bar"), "foobar");
+        assert_eq!(sanitize("hello\x1bworld"), "helloworld");
+    }
+
+    #[test]
+    fn trailing_whitespace_and_periods_trimmed() {
+        assert_eq!(sanitize("title   "), "title");
+        assert_eq!(sanitize("album..."), "album");
+        assert_eq!(sanitize("artist.  "), "artist");
+    }
+
+    #[test]
+    fn all_special_becomes_underscore() {
+        // All invalid chars replaced with _, not empty
+        let result = sanitize("///");
+        assert!(!result.is_empty());
     }
 
     #[test]

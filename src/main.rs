@@ -14,13 +14,43 @@ use owo_colors::OwoColorize;
 
 const RIPPY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn main() {
+fn print_help() -> ! {
+    println!("rippy - CDDA to FLAC ripper [v{}]", RIPPY_VERSION);
     println!();
-    print!(
-        "  {}\n  {}\n\n",
-        "─── Rippy! ───".cyan().bold(),
+    println!("Usage: rippy [OPTIONS]");
+    println!();
+    println!("Options:");
+    println!("  --help     Show this help message");
+    println!("  --version  Show version");
+    std::process::exit(0);
+}
+
+fn print_version() -> ! {
+    println!("rippy {}", RIPPY_VERSION);
+    std::process::exit(0);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--help" => print_help(),
+            "--version" => print_version(),
+            _ => eprintln!("Unknown option: {}", arg),
+        }
+    }
+
+    let rippy_art = r#"
+     █▀▄ █ █▀█ █▀█ █ █ █
+     █▀▄ █ █▀▀ █▀▀ █▄█ ▀
+     ▀ ▀ ▀ ▀   ▀    ▀  ▀
+    "#;
+    println!(
+        "\n  {}\n{}",
+        rippy_art.cyan().bold(),
         format!("CDDA to FLAC ripper [v{}]", RIPPY_VERSION).dimmed()
     );
+    println!();
 
     let drive = match cdio::CdDrive::new() {
         Some(d) => d,
