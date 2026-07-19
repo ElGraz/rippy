@@ -6,7 +6,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Sets the interrupt flag when Ctrl+C is received.
 fn handle_interrupt() {
-    INTERRUPTED.store(true, Ordering::SeqCst);
+    INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
 /// Registers a signal handler that sets the interrupt flag on Ctrl+C.
@@ -20,6 +20,7 @@ pub fn init_handler() {
 
 /// Returns whether the user pressed Ctrl+C.
 /// The flag persists once set — subsequent calls will always return `true`.
+#[must_use]
 pub fn is_interrupted() -> bool {
-    INTERRUPTED.load(Ordering::SeqCst)
+    INTERRUPTED.load(Ordering::Relaxed)
 }

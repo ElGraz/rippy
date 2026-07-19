@@ -3,6 +3,7 @@ use flac_codec::metadata::VorbisComment;
 use crate::models::{AlbumMetadata, TrackMetadata};
 
 /// Builds a Vorbis comment block from track metadata.
+#[must_use]
 pub fn build_comments(
     album: &AlbumMetadata,
     meta: &TrackMetadata,

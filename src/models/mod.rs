@@ -76,7 +76,11 @@ impl TrackMetadata {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// Placeholder values used when no MusicBrainz metadata is available.
+pub const UNKNOWN_TITLE: &str = "Unknown Album";
+pub const UNKNOWN_ARTIST: &str = "Unknown Artist";
+
+#[derive(Clone, Debug)]
 pub struct AlbumMetadata {
     pub title: String,
     pub artist: String,
@@ -92,6 +96,27 @@ pub struct AlbumMetadata {
     pub tracks: Vec<(String, String)>, // (Track Title, Track MBID)
     pub date: String,
     pub release_status: String,
+}
+
+impl Default for AlbumMetadata {
+    fn default() -> Self {
+        Self {
+            title: UNKNOWN_TITLE.to_string(),
+            artist: UNKNOWN_ARTIST.to_string(),
+            album_id: String::new(),
+            barcode: String::new(),
+            release_group_id: String::new(),
+            media_format: String::new(),
+            packaging: String::new(),
+            country: String::new(),
+            genre: Vec::new(),
+            disc_number: 1,
+            disc_count: 1,
+            tracks: Vec::new(),
+            date: String::new(),
+            release_status: String::new(),
+        }
+    }
 }
 
 #[cfg(test)]
