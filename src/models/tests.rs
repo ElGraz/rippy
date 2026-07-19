@@ -86,6 +86,14 @@ fn track_metadata_debug_output() {
 }
 
 #[test]
+fn album_metadata_default_uses_unknown_placeholders() {
+    let meta = AlbumMetadata::default();
+
+    assert_eq!(meta.artist, "Unknown Artist");
+    assert_eq!(meta.title, "Unknown Album");
+}
+
+#[test]
 fn album_metadata_debug_output() {
     let meta = AlbumMetadata {
         title: "Test".into(),

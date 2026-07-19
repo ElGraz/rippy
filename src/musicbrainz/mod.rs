@@ -7,6 +7,7 @@ use crate::models::AlbumMetadata;
 
 /// Extracts up to the top 3 top genres/tags from a ReleaseGroup, sorted by popularity.
 /// Returns an empty vector if no genres or tags are found.
+#[must_use]
 pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
     let rg = match release_group {
         Some(group) => group,
@@ -43,6 +44,7 @@ pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
     unique_genres
 }
 
+#[must_use]
 pub fn fetch_album_metadata(disc_id: &str) -> Result<Vec<AlbumMetadata>> {
     let discid_data = match Discid::fetch()
         .id(disc_id)
@@ -72,14 +74,8 @@ pub fn fetch_album_metadata(disc_id: &str) -> Result<Vec<AlbumMetadata>> {
             let barcode = release.barcode.unwrap_or_default();
             let country = release.country.unwrap_or_default();
             let date = release.date.map(|d| d.0.clone()).unwrap_or_default();
-            let release_status = release
-                .status
-                .map(|s| format!("{:?}", s))
-                .unwrap_or_default();
-            let packaging = release
-                .packaging
-                .map(|p| format!("{:?}", p))
-                .unwrap_or_default();
+            let release_status = release.status.map(|s| format!("{:?}", s)).unwrap_or_default();
+            let packaging = release.packaging.map(|p| format!("{:?}", p)).unwrap_or_default();
 
             let artist_name = release
                 .artist_credit

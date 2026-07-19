@@ -11,6 +11,7 @@ use crate::cdio::CdDevice;
 const PREGAP_OFFSET: i32 = 150;
 
 /// Compute a MusicBrainz Disc ID from the CD's TOC data.
+#[must_use]
 pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Result<String> {
     let last_track = first_track + total_tracks - 1;
 
