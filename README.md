@@ -1,5 +1,7 @@
 # Rippy! [![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml)
 
+Fast, minimalist CLI Audio CD to lossless FLAC ripper, with MusicBrainz metadata integration.
+
 I like my physical media, but sometimes it is convenient to have a digital copy at hand.
 
 Current available software for Linux can be "too much" or "too old".
