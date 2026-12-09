@@ -9,6 +9,7 @@ mod utils;
 
 use crate::models::{AlbumMetadata, TrackMetadata};
 use crate::ui::input;
+use crate::utils::config::Config;
 use anyhow::Result;
 use owo_colors::OwoColorize;
 
@@ -31,14 +32,16 @@ fn print_version() -> ! {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    for arg in &args[1..] {
+    for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--help" => print_help(),
             "--version" => print_version(),
             _ => eprintln!("Unknown option: {}", arg),
         }
     }
+
+    let config = Config::load()
+        .unwrap_or_else(|e| print_error_and_exit(&format!("Failed to load configuration: {}", e)));
 
     let rippy_art = r#"
      █▀▄ █ █▀█ █▀█ █ █ █
@@ -77,14 +80,25 @@ fn main() {
     };
     println!("  ID: {}", disc_id.bold().dimmed());
 
-    let albums = match musicbrainz::fetch_album_metadata(&disc_id) {
-        Ok(albums) => albums,
-        Err(e) => print_error_and_exit(&e.to_string()),
-    };
-
-    let metadata = match select_album(albums) {
-        Ok(meta) => meta,
-        Err(e) => print_error_and_exit(&e.to_string()),
+    let metadata = match musicbrainz::fetch_album_metadata(&disc_id) {
+        Ok(albums) => match select_album(albums) {
+            Ok(Some(meta)) => Some(meta),
+            Ok(None) => {
+                status!(
+                    "!",
+                    yellow,
+                    "No matching release found in MusicBrainz — continuing with default tags."
+                );
+                println!();
+                None
+            }
+            Err(e) => print_error_and_exit(&e.to_string()),
+        },
+        Err(e) => {
+            status!("!", yellow, "{} — continuing with default tags.", e);
+            println!();
+            None
+        }
     };
 
     let summary = metadata.as_ref().cloned().unwrap_or_default();
@@ -100,7 +114,13 @@ fn main() {
     utils::signal::init_handler();
 
     let rip_metadata = metadata.unwrap_or_default();
-    match rip_tracks(&mut device, first_track, total_tracks, &rip_metadata) {
+    match rip_tracks(
+        &mut device,
+        first_track,
+        total_tracks,
+        &rip_metadata,
+        &config.base_path,
+    ) {
         Ok(()) => status_ok!(
             "All {} track{} ripped successfully.",
             total_tracks,
@@ -145,10 +165,18 @@ fn rip_tracks(
     first_track: u32,
     total_tracks: u32,
     metadata: &AlbumMetadata,
+    base_path: &std::path::Path,
 ) -> Result<()> {
     for track_idx in first_track..first_track + total_tracks {
         let track_meta = TrackMetadata::from_album(track_idx, first_track, metadata);
-        ripper::rip_and_encode_track(device, track_idx, total_tracks, &track_meta, metadata)?;
+        ripper::rip_and_encode_track(
+            device,
+            track_idx,
+            total_tracks,
+            &track_meta,
+            metadata,
+            base_path,
+        )?;
     }
     Ok(())
 }

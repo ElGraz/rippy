@@ -139,15 +139,15 @@ impl ParanoiaStats {
 /// The FFI-visible callback. No user data is available, so it just forwards
 /// into the thread-local "last event" cell.
 unsafe extern "C" fn read_cb(_sector: i64, status: u32) {
-    if let Some(status) = ParanoiaStatus::from_raw(status) {
-        if status.is_noteworthy() {
-            GLYPH_STATE.with(|s| {
-                s.set(GlyphState {
-                    glyph: status.glyph(),
-                    set_at: Instant::now(),
-                })
-            });
-        }
+    if let Some(status) = ParanoiaStatus::from_raw(status)
+        && status.is_noteworthy()
+    {
+        GLYPH_STATE.with(|s| {
+            s.set(GlyphState {
+                glyph: status.glyph(),
+                set_at: Instant::now(),
+            })
+        });
     }
 }
 
@@ -156,37 +156,42 @@ unsafe extern "C" fn read_cb(_sector: i64, status: u32) {
 /// Build the save directory and filename for a track from its metadata.
 /// This is pure logic (no I/O) so it can be unit-tested.
 #[must_use]
-pub fn build_save_path(meta: &TrackMetadata, album: &AlbumMetadata) -> std::path::PathBuf {
-    use std::path::Path;
+pub fn build_save_path(
+    base_path: &std::path::Path,
+    meta: &TrackMetadata,
+    album: &AlbumMetadata,
+) -> std::path::PathBuf {
+    let mut dir = base_path
+        .join(path::sanitize(&meta.artist))
+        .join(path::sanitize(&meta.album));
+    if album.disc_count > 1 {
+        dir = dir.join(format!("Disc_{}", album.disc_number));
+    }
 
-    let artist_dir = path::sanitize(&meta.artist);
-    let album_dir = path::sanitize(&meta.album);
-    let dir = if album.disc_count > 1 {
-        Path::new(&artist_dir)
-            .join(&album_dir)
-            .join(format!("Disc_{}", album.disc_number))
-    } else {
-        Path::new(&artist_dir).join(&album_dir)
-    };
-
-    let filename = format!("{:02} - {}.flac", meta.number, path::sanitize(&meta.title));
-    dir.join(filename)
+    dir.join(format!(
+        "{:02} - {}.flac",
+        meta.number,
+        path::sanitize(&meta.title)
+    ))
 }
 
 // --- rip_and_encode_track -------------------------------------------------
 
-#[must_use]
 pub fn rip_and_encode_track(
     device: &mut CdDevice,
     track_num: u32,
     total_tracks: u32,
     meta: &TrackMetadata,
     album: &AlbumMetadata,
+    base_path: &std::path::Path,
 ) -> Result<()> {
-    let output_path = build_save_path(meta, album);
-    progress::print_track_header(track_num, total_tracks, &meta.title);
+    let output_path = build_save_path(base_path, meta, album);
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    progress::print_track_header(track_num, total_tracks, &meta.title, &output_path);
 
-    let comments = tags::build_comments(&album, meta, total_tracks);
+    let comments = tags::build_comments(album, meta, total_tracks);
     let file = std::fs::File::create(&output_path)?;
     let writer = std::io::BufWriter::new(file);
     let options = Options::best().comment(comments);
@@ -241,7 +246,7 @@ pub fn rip_and_encode_track(
     if stats.has_issues() {
         progress::print_warning(&stats.summary());
     }
-    progress::print_success(&output_path.display().to_string());
+    progress::print_success();
     Ok(())
 }
 
@@ -257,8 +262,10 @@ mod tests {
         // not empty segments like "_/___/..."
         let album = AlbumMetadata::default();
         let track = TrackMetadata::from_album(1, 1, &album);
+        let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(&track, &album);
+        let path = build_save_path(base, &track, &album);
+        assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
             .map(|c| c.as_os_str().to_str().unwrap())
@@ -284,8 +291,10 @@ mod tests {
             ..Default::default()
         };
         let track = TrackMetadata::from_album(1, 1, &album);
+        let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(&track, &album);
+        let path = build_save_path(base, &track, &album);
+        assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
             .map(|c| c.as_os_str().to_str().unwrap())
@@ -305,8 +314,10 @@ mod tests {
             ..Default::default()
         };
         let track = TrackMetadata::from_album(1, 1, &album);
+        let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(&track, &album);
+        let path = build_save_path(base, &track, &album);
+        assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
             .map(|c| c.as_os_str().to_str().unwrap())

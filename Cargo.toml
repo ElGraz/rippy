@@ -13,6 +13,9 @@ libcdio-sys = { version = "2", features = ["paranoia", "cdda"] }
 sha1 = "0"
 base64 = "0"
 owo-colors = "4"
+xdg = "3"
+serde = "1"
+toml = "0.8"
 
 [build-dependencies]
 system-deps = "7"

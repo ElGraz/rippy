@@ -5,11 +5,17 @@ pub fn spin_chars() -> &'static [char] {
     &['◜', '◝', '◞', '◟']
 }
 
-pub fn print_track_header(track_num: u32, total_tracks: u32, title: &str) {
+pub fn print_track_header(
+    track_num: u32,
+    total_tracks: u32,
+    title: &str,
+    output_path: &std::path::Path,
+) {
     println!(
-        "  {} {}",
+        "  {} {} -> {}",
         format!("[{}/{}]", track_num, total_tracks).bold().cyan(),
-        title.bold()
+        title.bold(),
+        output_path.display()
     );
 }
 
@@ -41,9 +47,9 @@ pub fn print_warning(message: &str) {
     println!("\r  Issues with track: {}", message.yellow());
 }
 
-pub fn print_success(path: &str) {
+pub fn print_success() {
     print!("\r");
-    crate::status_dot!("\r\x1b[2KSaved  {}", path.dimmed());
+    crate::status_dot!("\r\x1b[Done!");
 }
 
 #[cfg(test)]

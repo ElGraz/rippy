@@ -85,4 +85,4 @@ cargo build --release
 
 ## Future Enhancements
 
-- Needs a config file to set default output directory and file naming structure.
+- Support custom file naming templates.
