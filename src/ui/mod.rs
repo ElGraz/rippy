@@ -1,6 +1,7 @@
 pub mod colors;
 pub mod input;
 pub mod progress;
+pub mod spinner;
 pub mod summary;
 
 #[cfg(test)]
