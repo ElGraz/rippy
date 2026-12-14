@@ -199,7 +199,9 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
                 thread::sleep(delay);
                 continue;
             }
-            Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context("MusicBrainz lookup failed"));
+            }
         };
 
         match response.parse() {
@@ -207,7 +209,9 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
             Err(e) if e.as_musicbrainz_error().is_some_and(|mb| mb.is_not_found()) => {
                 return Ok(None);
             }
-            Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context("MusicBrainz lookup failed"));
+            }
         }
     }
     unreachable!()

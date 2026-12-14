@@ -7,7 +7,7 @@ build = "build.rs"
 [dependencies]
 anyhow = "1"
 ctrlc = "3"
-musicbrainz_rs = { version = "0", features = ["sync"] }
+musicbrainz_rs = { version = "0.15", features = ["sync", "rustls"] }
 flac-codec = "1"
 libcdio-sys = { version = "2", features = ["paranoia", "cdda"] }
 sha1 = "0"

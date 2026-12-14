@@ -169,7 +169,7 @@ fn main() {
             None
         }
         Err(e) => {
-            status!("!", yellow, "{} — continuing with default tags.", e);
+            status!("!", yellow, "{:#} — continuing with default tags.", e);
             println!();
             None
         }
