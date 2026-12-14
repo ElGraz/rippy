@@ -145,7 +145,11 @@ impl CdDevice {
         self.ensure_open()?;
         let res = unsafe { cdio_cddap_track_audiop(self.drive, track) };
         if res < 0 {
-            return Err(anyhow!("Could not inspect track type for track {}.", track));
+            return Err(anyhow!(
+                "Could not inspect track type for track {} (libcdio error {}).",
+                track,
+                res
+            ));
         }
         Ok(res != 0)
     }
@@ -164,7 +168,10 @@ impl CdDevice {
         }
 
         if last_audio == 0 {
-            return Err(anyhow!("No audio tracks found on disc."));
+            return Err(anyhow!(
+                "No audio tracks found on disc ({} non-audio track(s) detected).",
+                total
+            ));
         }
 
         let mut first_audio = 1u32;
@@ -173,7 +180,10 @@ impl CdDevice {
         }
 
         if first_audio > last_audio {
-            return Err(anyhow!("No audio tracks found on disc."));
+            return Err(anyhow!(
+                "No audio tracks found on disc ({} non-audio track(s) detected).",
+                total
+            ));
         }
 
         let count = last_audio - first_audio + 1;
@@ -184,11 +194,17 @@ impl CdDevice {
     fn read_lba(
         &self,
         track: track_t,
+        kind: &str,
         f: unsafe extern "C" fn(*mut cdrom_drive_t, track_t) -> i32,
     ) -> Result<i32> {
         let lba = unsafe { f(self.drive, track) };
         if lba < 0 {
-            return Err(anyhow!("Could not read sector offset for track {}.", track));
+            return Err(anyhow!(
+                "Could not read {} sector offset for track {} (libcdio error {}).",
+                kind,
+                track,
+                lba
+            ));
         }
         Ok(lba)
     }
@@ -196,13 +212,13 @@ impl CdDevice {
     #[must_use]
     pub fn track_first_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
-        Self::read_lba(self, track, cdio_cddap_track_firstsector)
+        Self::read_lba(self, track, "first", cdio_cddap_track_firstsector)
     }
 
     #[must_use]
     pub fn track_last_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
-        Self::read_lba(self, track, cdio_cddap_track_lastsector)
+        Self::read_lba(self, track, "last", cdio_cddap_track_lastsector)
     }
 
     /// Returns a raw pointer to the underlying paranoia engine.

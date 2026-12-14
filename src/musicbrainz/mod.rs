@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use musicbrainz_rs::MusicBrainzParser;
 use musicbrainz_rs::api_bindium::{ApiRequest, HTTPVerb};
 use musicbrainz_rs::client::MusicBrainzClient;
@@ -182,7 +182,9 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
         .add_parameter("fmt", "json")
         .add_parameter("inc", "recordings+artist-credits+release-groups+genres+tags")
         .to_uri()
-        .map_err(|e| anyhow!("Invalid MusicBrainz URI: {e}"))?;
+        .map_err(|e| {
+            anyhow::Error::new(e).context(format!("Invalid MusicBrainz URI for disc ID '{disc_id}'"))
+        })?;
 
     for attempt in 1..=MAX_ATTEMPTS {
         let mut request = ApiRequest::builder()
@@ -199,7 +201,11 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
                 thread::sleep(delay);
                 continue;
             }
-            Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "MusicBrainz HTTP request failed after {MAX_ATTEMPTS} attempts"
+                )));
+            }
         };
 
         match response.parse() {
@@ -207,7 +213,9 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
             Err(e) if e.as_musicbrainz_error().is_some_and(|mb| mb.is_not_found()) => {
                 return Ok(None);
             }
-            Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context("Failed to parse MusicBrainz response"));
+            }
         }
     }
     unreachable!()
