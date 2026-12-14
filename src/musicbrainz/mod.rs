@@ -210,7 +210,7 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
                 return Ok(None);
             }
             Err(e) => {
-                return Err(anyhow::Error::new(e).context("MusicBrainz lookup failed"));
+                return Err(anyhow::Error::new(e).context("Failed to parse MusicBrainz response"));
             }
         }
     }
