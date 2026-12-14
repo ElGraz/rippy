@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow};
 use libcdio_sys::{
-    cdio_cddap_close, cdio_cddap_find_a_cdrom, cdio_cddap_open, cdio_cddap_track_audiop,
-    cdio_cddap_track_firstsector, cdio_cddap_track_lastsector, cdio_cddap_tracks,
-    cdio_paranoia_free, cdio_paranoia_init, cdio_paranoia_modeset, cdrom_drive_t,
-    cdrom_paranoia_t, track_t,
+    cdio_cddap_close, cdio_cddap_find_a_cdrom, cdio_cddap_identify, cdio_cddap_open,
+    cdio_cddap_track_audiop, cdio_cddap_track_firstsector, cdio_cddap_track_lastsector,
+    cdio_cddap_tracks, cdio_paranoia_free, cdio_paranoia_init, cdio_paranoia_modeset,
+    cdrom_drive_t, cdrom_paranoia_t, track_t,
 };
+use std::ffi::CString;
 
 /// Represents a CD drive handle without opening it.
 pub struct CdDrive {
@@ -20,6 +21,30 @@ impl CdDrive {
             None
         } else {
             Some(Self { drive })
+        }
+    }
+
+    /// Identify a specific CD-ROM device by path (e.g. `/dev/sr1`).
+    pub fn from_path(path: &str) -> Result<Self> {
+        let c_path = CString::new(path)
+            .map_err(|_| anyhow!("Invalid CD device path (contains interior NUL byte)."))?;
+        let drive = unsafe { cdio_cddap_identify(c_path.as_ptr(), 0, std::ptr::null_mut()) };
+        if drive.is_null() {
+            Err(anyhow!(
+                "Could not identify CD drive at '{}'. Is the device path correct and accessible?",
+                path
+            ))
+        } else {
+            Ok(Self { drive })
+        }
+    }
+
+    /// Open the configured device path if provided, otherwise autodetect the first CD drive.
+    pub fn open_or_autodetect(device: Option<&str>) -> Result<Self> {
+        match device.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(path) => Self::from_path(path),
+            None => Self::new()
+                .ok_or_else(|| anyhow!("No CD drive found. Is the drive connected?")),
         }
     }
 
@@ -229,5 +254,11 @@ mod tests {
             drive: std::ptr::null_mut(),
         };
         drop(drive);
+    }
+
+    #[test]
+    fn cd_drive_from_path_rejects_interior_nul_and_missing_device() {
+        assert!(CdDrive::from_path("bad\0path").is_err());
+        assert!(CdDrive::from_path("/nonexistent/rippy_no_such_cd_device").is_err());
     }
 }
