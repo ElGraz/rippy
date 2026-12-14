@@ -92,8 +92,9 @@ fn main() {
         }
     };
 
-    let config = Config::load()
-        .unwrap_or_else(|e| print_error_and_exit(&format!("Failed to load configuration: {}", e)));
+    let config = Config::load().unwrap_or_else(|e| {
+        print_error_and_exit(&format!("Failed to load configuration: {:#}", e))
+    });
 
     let rippy_art = r#"
      █▀▄ █ █▀█ █▀█ █ █ █
@@ -110,14 +111,14 @@ fn main() {
     let selected_device = config.effective_device(cli.device.as_deref());
     let drive = match cdio::CdDrive::open_or_autodetect(selected_device) {
         Ok(d) => d,
-        Err(e) => print_error_and_exit(&e.to_string()),
+        Err(e) => print_error_and_exit(&format!("{:#}", e)),
     };
     println!("  {} {}", "Reading from".dimmed(), drive.get_path());
 
     let mut device = cdio::CdDevice::from_drive(drive);
     let (first_track, total_tracks, has_trailing_data) = match device.audio_track_info() {
         Ok(info) => info,
-        Err(e) => print_error_and_exit(&e.to_string()),
+        Err(e) => print_error_and_exit(&format!("{:#}", e)),
     };
 
     status_ok!(
@@ -129,7 +130,7 @@ fn main() {
     let disc_info =
         match disc_id::compute(&mut device, first_track, total_tracks, has_trailing_data) {
             Ok(info) => info,
-            Err(e) => print_error_and_exit(&e.to_string()),
+            Err(e) => print_error_and_exit(&format!("{:#}", e)),
         };
     println!("  ID: {}", disc_info.id.bold().dimmed());
 
@@ -146,7 +147,7 @@ fn main() {
                 println!();
                 None
             }
-            Err(e) => print_error_and_exit(&e.to_string()),
+            Err(e) => print_error_and_exit(&format!("{:#}", e)),
         },
         Ok(musicbrainz::LookupResult::CdStub(stub)) => {
             status!(
@@ -200,10 +201,10 @@ fn main() {
             total_tracks,
             if total_tracks == 1 { "" } else { "s" }
         ),
-        Err(e) if e.to_string().contains("User interrupted") => {
+        Err(e) if e.downcast_ref::<ripper::UserInterrupted>().is_some() => {
             abort();
         }
-        Err(e) => print_error_and_exit(&e.to_string()),
+        Err(e) => print_error_and_exit(&format!("{:#}", e)),
     }
 }
 

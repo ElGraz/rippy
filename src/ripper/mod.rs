@@ -186,6 +186,18 @@ pub fn build_save_path(
     ))
 }
 
+/// Typed error returned when the user confirms aborting via Ctrl+C.
+#[derive(Debug)]
+pub struct UserInterrupted;
+
+impl std::fmt::Display for UserInterrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "User interrupted the rip process.")
+    }
+}
+
+impl std::error::Error for UserInterrupted {}
+
 /// Builds the temporary `.part` path used while a track is being ripped.
 fn part_path_for(output_path: &std::path::Path) -> std::path::PathBuf {
     let mut os = output_path.as_os_str().to_os_string();
@@ -199,10 +211,18 @@ fn write_atomically(
     output_path: &std::path::Path,
     write_fn: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<()> {
+    use anyhow::Context;
+
     let part_path = part_path_for(output_path);
     match write_fn(&part_path) {
         Ok(()) => {
-            std::fs::rename(&part_path, output_path)?;
+            std::fs::rename(&part_path, output_path).with_context(|| {
+                format!(
+                    "Failed to move temporary file '{}' to '{}'",
+                    part_path.display(),
+                    output_path.display()
+                )
+            })?;
             Ok(())
         }
         Err(e) => {
@@ -222,9 +242,13 @@ pub fn rip_and_encode_track(
     album: &AlbumMetadata,
     base_path: &std::path::Path,
 ) -> Result<()> {
+    use anyhow::Context;
+
     let output_path = build_save_path(base_path, meta, album);
     if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!("Failed to create output directory '{}'", parent.display())
+        })?;
     }
     progress::print_track_header(track_num, total_tracks, &meta.title, &output_path);
 
@@ -241,9 +265,10 @@ pub fn rip_and_encode_track(
     let seek_res = unsafe { cdio_paranoia_seek(device.paranoia_ptr(), start_sector, 0) };
     if seek_res < 0 {
         return Err(anyhow!(
-            "Failed to seek to sector {} for track {}.",
+            "Failed to seek to sector {} for track {} (libcdio error {}).",
             start_sector,
-            track_num
+            track_num,
+            seek_res
         ));
     }
     let total_sectors = (i64::from(end_sector) - i64::from(start_sector) + 1) as u32;
@@ -252,11 +277,13 @@ pub fn rip_and_encode_track(
     TRACK_STATS.with(|cell| cell.set(ParanoiaStats::default()));
 
     write_atomically(&output_path, |part_path| {
-        let file = std::fs::File::create(part_path)?;
+        let file = std::fs::File::create(part_path).with_context(|| {
+            format!("Failed to create temporary file '{}'", part_path.display())
+        })?;
         let writer = std::io::BufWriter::new(file);
         let options = Options::best().comment(comments);
         let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
-            .map_err(|e| anyhow!("Failed to build FLAC encoder: {:?}", e))?;
+            .map_err(|e| anyhow!("Failed to build FLAC encoder for track {}: {:?}", track_num, e))?;
 
         let progress_bar = ProgressBar::start(start_sector, total_sectors, glyph_for_code);
         let _progress_guard = ActiveProgressGuard::new(progress_bar.shared());
@@ -275,7 +302,7 @@ pub fn rip_and_encode_track(
                 let mut answer = String::new();
                 std::io::stdin().read_line(&mut answer)?;
                 if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-                    return Err(anyhow!("User interrupted the rip process."));
+                    return Err(UserInterrupted.into());
                 }
                 signal::reset();
                 progress_bar.set_paused(false);
@@ -284,7 +311,11 @@ pub fn rip_and_encode_track(
             let sector_raw_ptr =
                 unsafe { cdio_paranoia_read(device.paranoia_ptr(), Some(read_cb)) };
             if sector_raw_ptr.is_null() {
-                return Err(anyhow!("Read error at sector {}.", current_sector));
+                return Err(anyhow!(
+                    "Read error on track {} at sector {}.",
+                    track_num,
+                    current_sector
+                ));
             }
             let sector_samples: &[i16] = unsafe {
                 std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR)
@@ -294,16 +325,21 @@ pub fn rip_and_encode_track(
 
             i32_samples.clear();
             i32_samples.extend(sector_samples.iter().map(|&s| s as i32));
-            encoder
-                .write(&i32_samples)
-                .map_err(|e| anyhow!("FLAC encoding failed: {:?}", e))?;
+            encoder.write(&i32_samples).map_err(|e| {
+                anyhow!(
+                    "FLAC encoding failed on track {} at sector {}: {:?}",
+                    track_num,
+                    current_sector,
+                    e
+                )
+            })?;
 
             current_sector += 1;
         }
 
         encoder
             .finalize()
-            .map_err(|e| anyhow!("Failed to finalize FLAC: {:?}", e))?;
+            .map_err(|e| anyhow!("Failed to finalize FLAC for track {}: {:?}", track_num, e))?;
         progress_bar.finish();
         Ok(())
     })?;
@@ -524,5 +560,24 @@ mod tests {
         assert_eq!(glyph_for_code(5), "💥"); // raw 4 = Scratch
         assert_eq!(glyph_for_code(13), "❌"); // raw 12 = ReadErr
         assert_eq!(glyph_for_code(255), " ");
+    }
+
+    #[test]
+    fn user_interrupted_downcasts_even_when_wrapped_with_context() {
+        let err: anyhow::Error = Err::<(), _>(UserInterrupted)
+            .map_err(anyhow::Error::new)
+            .map_err(|e| e.context("Ripping track 3"))
+            .unwrap_err();
+        assert!(err.downcast_ref::<UserInterrupted>().is_some());
+        assert!(format!("{:#}", err).contains("User interrupted"));
+    }
+
+    #[test]
+    fn write_atomically_rename_error_includes_paths() {
+        let missing_dest = std::path::Path::new("/nonexistent/rippy_dir/track.flac");
+        let err = write_atomically(missing_dest, |_part| Ok(())).unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("track.flac.part"), "missing part path: {msg}");
+        assert!(msg.contains("track.flac"), "missing dest path: {msg}");
     }
 }

@@ -77,16 +77,23 @@ impl Config {
             device: None,
         };
 
-        let path = dirs.place_config_file("config.toml")?;
+        let path = dirs
+            .place_config_file("config.toml")
+            .context("Failed to determine config file location")?;
         Self::save(&path, &config)?;
         Ok(config)
     }
 
     fn save(path: &Path, config: &Self) -> Result<()> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent).with_context(|| {
+                format!("Failed to create config directory '{}'", parent.display())
+            })?;
         }
-        fs::write(path, toml::to_string_pretty(config)?)?;
+        let serialized = toml::to_string_pretty(config)
+            .context("Failed to serialize configuration to TOML")?;
+        fs::write(path, serialized)
+            .with_context(|| format!("Failed to write config file '{}'", path.display()))?;
         Ok(())
     }
 }
