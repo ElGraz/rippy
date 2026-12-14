@@ -1,33 +1,76 @@
+/// Maximum UTF-8 byte length for a sanitized path component.
+/// Leaves headroom for prefixes/suffixes like `"01 - "` and `".flac.part"`
+/// well within the 255-byte `NAME_MAX` limit on Linux, macOS, and Windows.
+const MAX_COMPONENT_BYTES: usize = 200;
+
+fn is_windows_reserved(name: &str) -> bool {
+    let b = name.split('.').next().unwrap_or(name).as_bytes();
+    match b.len() {
+        3 => [b"CON", b"PRN", b"AUX", b"NUL"]
+            .iter()
+            .any(|r| b.eq_ignore_ascii_case(*r)),
+        4 => (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT"))
+            && matches!(b[3], b'1'..=b'9'),
+        _ => false,
+    }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Sanitize a string for use in file/directory names.
-/// Replaces characters that are invalid or problematic in filesystem paths with underscores,
-/// strips control characters, and trims trailing whitespace/periods.
+///
+/// - Strips all Unicode/ASCII control characters (including NUL, DEL, C1 controls).
+/// - Replaces filesystem-reserved characters (`/ \ : * ? " < > |`) with `_`.
+/// - Normalizes Unicode whitespace (e.g. NBSP) to plain ASCII spaces.
+/// - Trims leading whitespace/dots (avoids hidden files on Unix) and trailing whitespace/dots.
+/// - Truncates safely on a UTF-8 character boundary to stay within filesystem `NAME_MAX`.
+/// - Guards against Windows/SMB/FAT reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`9`, `LPT1`-`9`).
 pub fn sanitize(s: &str) -> String {
-    let result: String = s
+    let cleaned: String = s
         .chars()
         .filter_map(|c| {
-            // Strip control characters entirely
-            if (c as u32) < 0x20 {
-                return None;
-            }
-            // Avoid invalid chars and simplify the filename
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if c.is_control() {
+                None
+            } else if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 Some('_')
+            } else if c.is_whitespace() {
+                Some(' ')
             } else {
                 Some(c)
             }
         })
         .collect();
-    // Trim trailing whitespace and periods (problematic on some filesystems)
-    let result = result.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
-    if result.is_empty() {
+
+    let trimmed = cleaned
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '.')
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+
+    let truncated = truncate_utf8(trimmed, MAX_COMPONENT_BYTES)
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+
+    if truncated.is_empty() {
         return "_".into();
     }
-    result.to_string()
+
+    if is_windows_reserved(truncated) {
+        return format!("_{truncated}");
+    }
+
+    truncated.to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize;
+    use super::{MAX_COMPONENT_BYTES, sanitize};
 
     #[test]
     fn no_special_chars() {
@@ -67,6 +110,8 @@ mod tests {
     fn control_chars_stripped() {
         assert_eq!(sanitize("foo\x00bar"), "foobar");
         assert_eq!(sanitize("hello\x1bworld"), "helloworld");
+        assert_eq!(sanitize("del\x7fchar"), "delchar");
+        assert_eq!(sanitize("c1\u{0085}ctrl"), "c1ctrl");
     }
 
     #[test]
@@ -74,6 +119,18 @@ mod tests {
         assert_eq!(sanitize("title   "), "title");
         assert_eq!(sanitize("album..."), "album");
         assert_eq!(sanitize("artist.  "), "artist");
+    }
+
+    #[test]
+    fn leading_whitespace_and_dots_trimmed() {
+        assert_eq!(sanitize("   title"), "title");
+        assert_eq!(sanitize("...And Justice for All"), "And Justice for All");
+        assert_eq!(sanitize(".hidden"), "hidden");
+    }
+
+    #[test]
+    fn unicode_whitespace_normalized() {
+        assert_eq!(sanitize("Track\u{00A0}One"), "Track One");
     }
 
     #[test]
@@ -86,6 +143,37 @@ mod tests {
     #[test]
     fn unicode() {
         assert_eq!(sanitize("Artisté – Album™"), "Artisté – Album™");
+    }
+
+    #[test]
+    fn gravitational_constant_title_is_safe() {
+        let title = "Gravitational Constant: G = 6.67 × 10⁻⁸ cm⁻³ gm⁻¹ sec⁻²";
+        let sanitized = sanitize(title);
+        assert_eq!(
+            sanitized,
+            "Gravitational Constant_ G = 6.67 × 10⁻⁸ cm⁻³ gm⁻¹ sec⁻²"
+        );
+        assert!(sanitized.len() <= MAX_COMPONENT_BYTES);
+        assert!(!sanitized.contains(':'));
+    }
+
+    #[test]
+    fn windows_reserved_names_are_prefixed() {
+        assert_eq!(sanitize("CON"), "_CON");
+        assert_eq!(sanitize("nul"), "_nul");
+        assert_eq!(sanitize("Aux.live"), "_Aux.live");
+        assert_eq!(sanitize("COM1"), "_COM1");
+        assert_eq!(sanitize("lpt9"), "_lpt9");
+        assert_eq!(sanitize("Console"), "Console");
+    }
+
+    #[test]
+    fn long_multibyte_names_truncate_on_char_boundary() {
+        let long_unicode = "⁻".repeat(100); // 300 UTF-8 bytes
+        let sanitized = sanitize(&long_unicode);
+        assert!(sanitized.len() <= MAX_COMPONENT_BYTES);
+        assert!(sanitized.is_char_boundary(sanitized.len()));
+        assert!(!sanitized.is_empty());
     }
 
     #[test]
