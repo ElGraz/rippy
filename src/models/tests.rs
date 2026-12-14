@@ -31,6 +31,7 @@ fn track_metadata_no_disc_number() {
         number: 3,
         title: "Solo".to_string(),
         artist: "Solo Artist".to_string(),
+        album_artist: "Solo Artist".to_string(),
         album: "Solo Album".to_string(),
         album_id: String::new(),
         barcode: String::new(),
@@ -67,6 +68,7 @@ fn album_metadata_construction() {
             ("Track One".to_string(), "track-uuid-1".to_string()),
             ("Track Two".to_string(), "track-uuid-2".to_string()),
         ],
+        track_artists: Vec::new(),
         date: "2024-06-15".to_string(),
         release_status: "official".to_string(),
     };
@@ -108,6 +110,7 @@ fn album_metadata_debug_output() {
         disc_number: 2,
         disc_count: 3,
         tracks: vec![],
+        track_artists: vec![],
         date: String::new(),
         release_status: String::new(),
     };
@@ -129,6 +132,7 @@ fn from_album_inherits_album_fields() {
     let track = TrackMetadata::from_album(1, 1, &album);
     assert_eq!(track.number, 1);
     assert_eq!(track.artist, "My Artist");
+    assert_eq!(track.album_artist, "My Artist");
     assert_eq!(track.album, "My Album");
     assert_eq!(track.date, "2024-01-01");
     assert_eq!(track.genre, vec!["Rock".to_string()]);
@@ -138,22 +142,27 @@ fn from_album_inherits_album_fields() {
 fn from_album_applies_track_overrides() {
     let album = AlbumMetadata {
         title: "My Album".into(),
-        artist: "My Artist".into(),
+        artist: "Various Artists".into(),
         disc_number: 1,
         tracks: vec![
             ("Song One".to_string(), "mbid-1".to_string()),
             ("Song Two".to_string(), "mbid-2".to_string()),
         ],
+        track_artists: vec![Some("Track One Artist".to_string()), None],
         ..Default::default()
     };
 
     let track1 = TrackMetadata::from_album(1, 1, &album);
     assert_eq!(track1.title, "Song One");
     assert_eq!(track1.track_id, "mbid-1");
+    assert_eq!(track1.artist, "Track One Artist");
+    assert_eq!(track1.album_artist, "Various Artists");
 
     let track2 = TrackMetadata::from_album(2, 1, &album);
     assert_eq!(track2.title, "Song Two");
     assert_eq!(track2.track_id, "mbid-2");
+    assert_eq!(track2.artist, "Various Artists");
+    assert_eq!(track2.album_artist, "Various Artists");
 }
 
 #[test]

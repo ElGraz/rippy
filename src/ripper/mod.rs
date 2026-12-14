@@ -81,7 +81,7 @@ impl ParanoiaStatus {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct ParanoiaStats {
     jitter_fixes: u32,
     dropped_duped: u32,
@@ -100,10 +100,11 @@ struct GlyphState {
 }
 
 thread_local! {
-   static GLYPH_STATE: Cell<GlyphState> = Cell::new(GlyphState {
-       glyph: " ",
-       set_at: Instant::now(),
-   });
+    static GLYPH_STATE: Cell<GlyphState> = Cell::new(GlyphState {
+        glyph: " ",
+        set_at: Instant::now(),
+    });
+    static TRACK_STATS: Cell<ParanoiaStats> = Cell::new(ParanoiaStats::default());
 }
 
 /// What the progress bar should show *right now*: the last noteworthy
@@ -120,6 +121,18 @@ fn current_glyph() -> &'static str {
 }
 
 impl ParanoiaStats {
+    fn record(&mut self, status: ParanoiaStatus) {
+        use ParanoiaStatus::*;
+        match status {
+            FixupEdge | FixupAtom => self.jitter_fixes += 1,
+            FixupDropped | FixupDuped => self.dropped_duped += 1,
+            Skip => self.skips += 1,
+            Scratch => self.scratches += 1,
+            ReadErr => self.read_errors += 1,
+            Read | Verify | Repair | Drift | Backoff | Overlap => {}
+        }
+    }
+
     fn has_issues(&self) -> bool {
         self.jitter_fixes > 0
             || self.dropped_duped > 0
@@ -136,25 +149,31 @@ impl ParanoiaStats {
     }
 }
 
-/// The FFI-visible callback. No user data is available, so it just forwards
-/// into the thread-local "last event" cell.
+/// The FFI-visible callback. No user data is available, so it forwards into
+/// thread-local state for the current track's glyph and issue counters.
 unsafe extern "C" fn read_cb(_sector: i64, status: u32) {
-    if let Some(status) = ParanoiaStatus::from_raw(status)
-        && status.is_noteworthy()
-    {
-        GLYPH_STATE.with(|s| {
-            s.set(GlyphState {
-                glyph: status.glyph(),
-                set_at: Instant::now(),
-            })
+    if let Some(status) = ParanoiaStatus::from_raw(status) {
+        TRACK_STATS.with(|cell| {
+            let mut stats = cell.get();
+            stats.record(status);
+            cell.set(stats);
         });
+        if status.is_noteworthy() {
+            GLYPH_STATE.with(|s| {
+                s.set(GlyphState {
+                    glyph: status.glyph(),
+                    set_at: Instant::now(),
+                })
+            });
+        }
     }
 }
 
 // --- build_save_path ------------------------------------------------------
 
 /// Build the save directory and filename for a track from its metadata.
-/// This is pure logic (no I/O) so it can be unit-tested.
+/// Uses the album artist for the directory so compilation albums stay grouped
+/// under a single folder.
 #[must_use]
 pub fn build_save_path(
     base_path: &std::path::Path,
@@ -162,7 +181,7 @@ pub fn build_save_path(
     album: &AlbumMetadata,
 ) -> std::path::PathBuf {
     let mut dir = base_path
-        .join(path::sanitize(&meta.artist))
+        .join(path::sanitize(&album.artist))
         .join(path::sanitize(&meta.album));
     if album.disc_count > 1 {
         dir = dir.join(format!("Disc_{}", album.disc_number));
@@ -219,7 +238,7 @@ pub fn rip_and_encode_track(
     let total_sectors = (i64::from(end_sector) - i64::from(start_sector) + 1) as u32;
     let mut current_sector = start_sector;
 
-    let stats = ParanoiaStats::default();
+    TRACK_STATS.with(|cell| cell.set(ParanoiaStats::default()));
     let mut i32_samples: Vec<i32> = Vec::with_capacity(SAMPLES_PER_SECTOR);
 
     while current_sector <= end_sector {
@@ -234,6 +253,7 @@ pub fn rip_and_encode_track(
             if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
                 return Err(anyhow!("User interrupted the rip process."));
             }
+            signal::reset();
         }
 
         let sector_raw_ptr = unsafe { cdio_paranoia_read(device.paranoia_ptr(), Some(read_cb)) };
@@ -258,6 +278,7 @@ pub fn rip_and_encode_track(
         .finalize()
         .map_err(|e| anyhow!("Failed to finalize FLAC: {:?}", e))?;
 
+    let stats = TRACK_STATS.with(Cell::get);
     if stats.has_issues() {
         progress::print_warning(&stats.summary());
     }
@@ -339,5 +360,47 @@ mod tests {
             .collect();
 
         assert!(parts.contains(&"Disc_1"));
+    }
+
+    #[test]
+    fn compilation_tracks_stay_under_album_artist_directory() {
+        let album = AlbumMetadata {
+            title: "Greatest Hits".into(),
+            artist: "Various Artists".into(),
+            tracks: vec![("Track 1".into(), "rec-1".into())],
+            track_artists: vec![Some("Featured Artist".into())],
+            ..Default::default()
+        };
+        let track = TrackMetadata::from_album(1, 1, &album);
+        assert_eq!(track.artist, "Featured Artist");
+
+        let base = std::path::Path::new("/tmp/music");
+        let path = build_save_path(base, &track, &album);
+        let parts: Vec<&str> = path
+            .components()
+            .map(|c| c.as_os_str().to_str().unwrap())
+            .collect();
+        assert!(parts.contains(&"Various Artists"));
+        assert!(!parts.contains(&"Featured Artist"));
+    }
+
+    #[test]
+    fn read_cb_populates_paranoia_stats() {
+        TRACK_STATS.with(|cell| cell.set(ParanoiaStats::default()));
+        unsafe {
+            read_cb(0, 0); // Read (ignored)
+            read_cb(1, 2); // FixupEdge -> jitter_fixes
+            read_cb(2, 4); // Scratch -> scratches
+            read_cb(3, 6); // Skip -> skips
+            read_cb(4, 10); // FixupDropped -> dropped_duped
+            read_cb(5, 12); // ReadErr -> read_errors
+        }
+        let stats = TRACK_STATS.with(Cell::get);
+        assert!(stats.has_issues());
+        assert_eq!(stats.jitter_fixes, 1);
+        assert_eq!(stats.scratches, 1);
+        assert_eq!(stats.skips, 1);
+        assert_eq!(stats.dropped_duped, 1);
+        assert_eq!(stats.read_errors, 1);
     }
 }

@@ -3,6 +3,7 @@ pub struct TrackMetadata {
     pub number: u32,
     pub title: String,
     pub artist: String,
+    pub album_artist: String,
     pub album: String,
     pub album_id: String,
     pub barcode: String,
@@ -23,6 +24,7 @@ impl Default for TrackMetadata {
             number: 0,
             title: String::new(),
             artist: "Unknown Artist".into(),
+            album_artist: String::new(),
             album: "Unknown Album".into(),
             album_id: String::new(),
             barcode: String::new(),
@@ -48,6 +50,7 @@ impl TrackMetadata {
 
         // Inherit album-level fields
         meta.artist.clone_from(&album.artist);
+        meta.album_artist.clone_from(&album.artist);
         meta.album.clone_from(&album.title);
         meta.album_id.clone_from(&album.album_id);
         meta.barcode.clone_from(&album.barcode);
@@ -63,13 +66,15 @@ impl TrackMetadata {
         meta.genre.extend(album.genre.iter().cloned());
 
         // Apply per-track overrides if available
-        if let Some((title, track_id)) = album
-            .tracks
-            .get((track_idx - first_track) as usize)
-            .cloned()
-        {
+        let offset = (track_idx - first_track) as usize;
+        if let Some((title, track_id)) = album.tracks.get(offset).cloned() {
             meta.title = title;
             meta.track_id = track_id;
+        }
+        if let Some(Some(track_artist)) = album.track_artists.get(offset)
+            && !track_artist.is_empty()
+        {
+            meta.artist.clone_from(track_artist);
         }
 
         meta
@@ -94,6 +99,7 @@ pub struct AlbumMetadata {
     pub disc_number: u32,
     pub disc_count: u32,
     pub tracks: Vec<(String, String)>, // (Track Title, Track MBID)
+    pub track_artists: Vec<Option<String>>,
     pub date: String,
     pub release_status: String,
 }
@@ -113,6 +119,7 @@ impl Default for AlbumMetadata {
             disc_number: 1,
             disc_count: 1,
             tracks: Vec::new(),
+            track_artists: Vec::new(),
             date: String::new(),
             release_status: String::new(),
         }

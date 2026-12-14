@@ -36,7 +36,10 @@ fn main() {
         match arg.as_str() {
             "--help" => print_help(),
             "--version" => print_version(),
-            _ => eprintln!("Unknown option: {}", arg),
+            _ => {
+                eprintln!("Unknown option: {}", arg);
+                std::process::exit(2);
+            }
         }
     }
 
@@ -62,11 +65,10 @@ fn main() {
     println!("  {} {}", "Reading from".dimmed(), drive.get_path());
 
     let mut device = cdio::CdDevice::from_drive(drive);
-    let total_tracks = match device.track_count() {
-        Ok(n) => n,
+    let (first_track, total_tracks, has_trailing_data) = match device.audio_track_info() {
+        Ok(info) => info,
         Err(e) => print_error_and_exit(&e.to_string()),
     };
-    let first_track: u32 = 1;
 
     status_ok!(
         "Drive ready — {} audio track{} detected",
@@ -74,7 +76,8 @@ fn main() {
         if total_tracks == 1 { "" } else { "s" }
     );
 
-    let disc_id = match disc_id::compute(&mut device, first_track, total_tracks) {
+    let disc_id = match disc_id::compute(&mut device, first_track, total_tracks, has_trailing_data)
+    {
         Ok(id) => id,
         Err(e) => print_error_and_exit(&e.to_string()),
     };

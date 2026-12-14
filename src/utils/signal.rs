@@ -19,8 +19,27 @@ pub fn init_handler() {
 }
 
 /// Returns whether the user pressed Ctrl+C.
-/// The flag persists once set — subsequent calls will always return `true`.
 #[must_use]
 pub fn is_interrupted() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
+}
+
+/// Clears the interrupt flag (e.g. when the user declines to abort).
+pub fn reset() {
+    INTERRUPTED.store(false, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupt_flag_can_be_set_and_reset() {
+        reset();
+        assert!(!is_interrupted());
+        handle_interrupt();
+        assert!(is_interrupted());
+        reset();
+        assert!(!is_interrupted());
+    }
 }

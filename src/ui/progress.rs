@@ -53,8 +53,8 @@ pub fn print_warning(message: &str) {
 }
 
 pub fn print_success() {
-    print!("\r");
-    crate::status_dot!("\r\x1b[Done!");
+    print!("\r\x1b[2K");
+    crate::status_dot!("Done!");
 }
 
 #[cfg(test)]

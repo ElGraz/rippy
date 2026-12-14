@@ -11,12 +11,25 @@ pub struct Config {
 }
 
 fn default_base_path() -> PathBuf {
-    std::env::var_os("XDG_MUSIC_HOME")
+    std::env::var_os("XDG_MUSIC_DIR")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let home = std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into());
             PathBuf::from(home).join("Music")
         })
+}
+
+fn expand_tilde(input: &str, home: Option<&Path>) -> PathBuf {
+    if let Some(home) = home {
+        if input == "~" {
+            return home.to_path_buf();
+        }
+        if let Some(rest) = input.strip_prefix("~/") {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(input)
 }
 
 impl Config {
@@ -41,11 +54,12 @@ impl Config {
         io::stdin().read_line(&mut input)?;
         let trimmed = input.trim();
 
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         let config = Self {
             base_path: if trimmed.is_empty() {
                 default_path
             } else {
-                PathBuf::from(trimmed)
+                expand_tilde(trimmed, home.as_deref())
             },
         };
 
@@ -60,5 +74,28 @@ impl Config {
         }
         fs::write(path, toml::to_string_pretty(config)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_tilde_expands_home_prefix() {
+        let home = Path::new("/home/alice");
+        assert_eq!(expand_tilde("~", Some(home)), PathBuf::from("/home/alice"));
+        assert_eq!(
+            expand_tilde("~/Music", Some(home)),
+            PathBuf::from("/home/alice/Music")
+        );
+        assert_eq!(
+            expand_tilde("/mnt/music", Some(home)),
+            PathBuf::from("/mnt/music")
+        );
+        assert_eq!(
+            expand_tilde("~other/music", Some(home)),
+            PathBuf::from("~other/music")
+        );
     }
 }
