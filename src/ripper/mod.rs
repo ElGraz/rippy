@@ -62,14 +62,16 @@ impl ParanoiaStatus {
 
     fn glyph(self) -> &'static str {
         use ParanoiaStatus::*;
+        // All glyphs are single-codepoint Emoji_Presentation=Yes symbols (2 cells wide)
+        // so the progress bar never shifts horizontally as status changes.
         match self {
             Read | Verify => "✅",
             FixupEdge | FixupAtom => "🔧", // jitter corrected
             Scratch => "💥",
             Repair => "🩹",
-            Skip => "⏭️",
-            Drift => "⚠️",
-            Backoff => "↩️",
+            Skip => "⏩",
+            Drift => "⚡",
+            Backoff => "⏪",
             Overlap => "🔗",
             FixupDropped | FixupDuped => "🔄",
             ReadErr => "❌",
@@ -80,7 +82,8 @@ impl ParanoiaStatus {
 fn glyph_for_code(code: u8) -> &'static str {
     code.checked_sub(1)
         .and_then(|raw| ParanoiaStatus::from_raw(u32::from(raw)))
-        .map_or(" ", ParanoiaStatus::glyph)
+        .unwrap_or(ParanoiaStatus::Read)
+        .glyph()
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,12 +557,18 @@ mod tests {
     }
 
     #[test]
-    fn glyph_for_code_maps_codes_and_falls_back_to_space() {
-        assert_eq!(glyph_for_code(0), " ");
+    fn glyph_for_code_maps_codes_and_uses_read_default() {
+        assert_eq!(glyph_for_code(0), "✅");
         assert_eq!(glyph_for_code(3), "🔧"); // raw 2 = FixupEdge
         assert_eq!(glyph_for_code(5), "💥"); // raw 4 = Scratch
         assert_eq!(glyph_for_code(13), "❌"); // raw 12 = ReadErr
-        assert_eq!(glyph_for_code(255), " ");
+        assert_eq!(glyph_for_code(255), "✅");
+
+        // All glyphs are single-codepoint Emoji_Presentation=Yes (no U+FE0F) for uniform 2-cell width.
+        for raw in 0..=12 {
+            let g = ParanoiaStatus::from_raw(raw).unwrap().glyph();
+            assert_eq!(g.chars().count(), 1, "glyph {g:?} should be a single codepoint");
+        }
     }
 
     #[test]
