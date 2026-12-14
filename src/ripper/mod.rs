@@ -1,24 +1,20 @@
 use anyhow::{Result, anyhow};
 use flac_codec::encode::{FlacSampleWriter, Options};
 use libcdio_sys::{cdio_paranoia_read, cdio_paranoia_seek};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
-use std::time::Duration;
-use std::time::Instant;
+use std::sync::Arc;
 
 use crate::cdio::CdDevice;
 use crate::models::AlbumMetadata;
 use crate::models::TrackMetadata;
 use crate::tags;
-use crate::ui::progress;
+use crate::ui::progress::{self, ProgressBar, ProgressShared};
 use crate::utils::path;
 use crate::utils::signal;
 use owo_colors::OwoColorize;
 
 const SAMPLES_PER_SECTOR: usize = 1176;
-/// Minimum time a noteworthy event glyph stays on screen, so fast events
-/// (a single bad sector at high ripping speed) don't flash by unseen.
-const GLYPH_HOLD: Duration = Duration::from_millis(750);
 
 /// Mirrors `paranoia_cb_mode_t` from cdio_paranoia.h.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +77,12 @@ impl ParanoiaStatus {
     }
 }
 
+fn glyph_for_code(code: u8) -> &'static str {
+    code.checked_sub(1)
+        .and_then(|raw| ParanoiaStatus::from_raw(u32::from(raw)))
+        .map_or(" ", ParanoiaStatus::glyph)
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct ParanoiaStats {
     jitter_fixes: u32,
@@ -90,34 +92,24 @@ struct ParanoiaStats {
     read_errors: u32,
 }
 
-/// The currently-displayed glyph plus when it was set. Read fresh on every
-/// `print_progress` call; it naturally reverts to " " once `GLYPH_HOLD`
-/// elapses, or is overridden immediately if a new event arrives first.
-#[derive(Clone, Copy)]
-struct GlyphState {
-    glyph: &'static str,
-    set_at: Instant,
-}
-
 thread_local! {
-    static GLYPH_STATE: Cell<GlyphState> = Cell::new(GlyphState {
-        glyph: " ",
-        set_at: Instant::now(),
-    });
+    static ACTIVE_PROGRESS: RefCell<Option<Arc<ProgressShared>>> = const { RefCell::new(None) };
     static TRACK_STATS: Cell<ParanoiaStats> = Cell::new(ParanoiaStats::default());
 }
 
-/// What the progress bar should show *right now*: the last noteworthy
-/// event if it's still within its hold window, otherwise blank.
-fn current_glyph() -> &'static str {
-    GLYPH_STATE.with(|s| {
-        let state = s.get();
-        if state.glyph != " " && state.set_at.elapsed() < GLYPH_HOLD {
-            state.glyph
-        } else {
-            " "
-        }
-    })
+struct ActiveProgressGuard;
+
+impl ActiveProgressGuard {
+    fn new(shared: Arc<ProgressShared>) -> Self {
+        ACTIVE_PROGRESS.with(|slot| *slot.borrow_mut() = Some(shared));
+        Self
+    }
+}
+
+impl Drop for ActiveProgressGuard {
+    fn drop(&mut self) {
+        ACTIVE_PROGRESS.with(|slot| *slot.borrow_mut() = None);
+    }
 }
 
 impl ParanoiaStats {
@@ -150,20 +142,20 @@ impl ParanoiaStats {
 }
 
 /// The FFI-visible callback. No user data is available, so it forwards into
-/// thread-local state for the current track's glyph and issue counters.
-unsafe extern "C" fn read_cb(_sector: i64, status: u32) {
-    if let Some(status) = ParanoiaStatus::from_raw(status) {
+/// thread-local state for the current track's issue counters and live progress glyph.
+unsafe extern "C" fn read_cb(_sector: i64, raw_status: u32) {
+    if let Some(status) = ParanoiaStatus::from_raw(raw_status) {
         TRACK_STATS.with(|cell| {
             let mut stats = cell.get();
             stats.record(status);
             cell.set(stats);
         });
         if status.is_noteworthy() {
-            GLYPH_STATE.with(|s| {
-                s.set(GlyphState {
-                    glyph: status.glyph(),
-                    set_at: Instant::now(),
-                })
+            let code = (raw_status + 1) as u8;
+            ACTIVE_PROGRESS.with(|slot| {
+                if let Some(shared) = slot.borrow().as_ref() {
+                    shared.set_glyph_code(code);
+                }
             });
         }
     }
@@ -266,11 +258,15 @@ pub fn rip_and_encode_track(
         let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
             .map_err(|e| anyhow!("Failed to build FLAC encoder: {:?}", e))?;
 
+        let progress_bar = ProgressBar::start(start_sector, total_sectors, glyph_for_code);
+        let _progress_guard = ActiveProgressGuard::new(progress_bar.shared());
+
         let mut current_sector = start_sector;
         let mut i32_samples: Vec<i32> = Vec::with_capacity(SAMPLES_PER_SECTOR);
 
         while current_sector <= end_sector {
             if signal::is_interrupted() {
+                progress_bar.set_paused(true);
                 print!(
                     "\r  {}",
                     "Do you want to stop the rip process and quit? [y/N]".bold()
@@ -282,6 +278,7 @@ pub fn rip_and_encode_track(
                     return Err(anyhow!("User interrupted the rip process."));
                 }
                 signal::reset();
+                progress_bar.set_paused(false);
             }
 
             let sector_raw_ptr =
@@ -293,7 +290,7 @@ pub fn rip_and_encode_track(
                 std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR)
             };
 
-            progress::print_progress(current_sector, start_sector, total_sectors, current_glyph());
+            progress_bar.set_sector(current_sector);
 
             i32_samples.clear();
             i32_samples.extend(sector_samples.iter().map(|&s| s as i32));
@@ -307,6 +304,7 @@ pub fn rip_and_encode_track(
         encoder
             .finalize()
             .map_err(|e| anyhow!("Failed to finalize FLAC: {:?}", e))?;
+        progress_bar.finish();
         Ok(())
     })?;
 
@@ -517,5 +515,14 @@ mod tests {
             path,
             std::path::PathBuf::from("/music/AC_DC/Vol. 1_ Live_Unplugged/01 - Back_ In Black_.flac")
         );
+    }
+
+    #[test]
+    fn glyph_for_code_maps_codes_and_falls_back_to_space() {
+        assert_eq!(glyph_for_code(0), " ");
+        assert_eq!(glyph_for_code(3), "🔧"); // raw 2 = FixupEdge
+        assert_eq!(glyph_for_code(5), "💥"); // raw 4 = Scratch
+        assert_eq!(glyph_for_code(13), "❌"); // raw 12 = ReadErr
+        assert_eq!(glyph_for_code(255), " ");
     }
 }
