@@ -200,8 +200,23 @@ pub fn rip_and_encode_track(
 
     let start_sector = device.track_first_sector(track_num as u8)?;
     let end_sector = device.track_last_sector(track_num as u8)?;
-    unsafe { cdio_paranoia_seek(device.paranoia_ptr(), start_sector, 0) };
-    let total_sectors = (end_sector - start_sector + 1) as u32;
+    if end_sector < start_sector {
+        return Err(anyhow!(
+            "Invalid sector range for track {}: start={}, end={}",
+            track_num,
+            start_sector,
+            end_sector
+        ));
+    }
+    let seek_res = unsafe { cdio_paranoia_seek(device.paranoia_ptr(), start_sector, 0) };
+    if seek_res < 0 {
+        return Err(anyhow!(
+            "Failed to seek to sector {} for track {}.",
+            start_sector,
+            track_num
+        ));
+    }
+    let total_sectors = (i64::from(end_sector) - i64::from(start_sector) + 1) as u32;
     let mut current_sector = start_sector;
 
     let stats = ParanoiaStats::default();

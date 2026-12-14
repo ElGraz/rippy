@@ -21,17 +21,19 @@ pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
 
     let mut weighted: Vec<(String, u32)> = Vec::new();
     if let Some(genres) = &rg.genres {
-        weighted.extend(
-            genres
-                .iter()
-                .map(|g| (g.name.clone(), g.count.unwrap_or(100))),
-        );
+        weighted.extend(genres.iter().filter_map(|g| {
+            let count = g.count.unwrap_or(100);
+            (count > 0).then(|| (g.name.clone(), count))
+        }));
     }
     if let Some(tags) = &rg.tags {
-        weighted.extend(
-            tags.iter()
-                .map(|t| (t.name.clone(), t.count.unwrap_or(1) as u32)),
-        );
+        weighted.extend(tags.iter().filter_map(|t| {
+            let count = t.count.unwrap_or(1);
+            u32::try_from(count)
+                .ok()
+                .filter(|&c| c > 0)
+                .map(|c| (t.name.clone(), c))
+        }));
     }
 
     weighted.sort_by_key(|a| std::cmp::Reverse(a.1));
@@ -40,7 +42,7 @@ pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
     weighted
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|name| seen.insert(name.clone()))
+        .filter(|name| seen.insert(name.to_lowercase()))
         .take(3)
         .collect()
 }
@@ -136,4 +138,71 @@ pub fn fetch_album_metadata(disc_id: &str) -> Result<Vec<AlbumMetadata>> {
     }
 
     Ok(albums)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use musicbrainz_rs::entity::genre::Genre;
+    use musicbrainz_rs::entity::tag::Tag;
+
+    fn make_genre(name: &str, count: Option<u32>) -> Genre {
+        Genre {
+            id: None,
+            count,
+            name: name.to_string(),
+            disambiguation: None,
+        }
+    }
+
+    fn make_tag(name: &str, count: Option<i32>) -> Tag {
+        Tag {
+            name: name.to_string(),
+            count,
+            score: None,
+        }
+    }
+
+    #[test]
+    fn extract_top_genres_none_returns_empty() {
+        assert!(extract_top_genres(None).is_empty());
+    }
+
+    #[test]
+    fn extract_top_genres_ignores_negative_and_zero_tag_counts() {
+        let rg = ReleaseGroup {
+            genres: Some(vec![make_genre("rock", Some(10))]),
+            tags: Some(vec![
+                make_tag("bad-downvoted-tag", Some(-1)),
+                make_tag("very-downvoted", Some(i32::MIN)),
+                make_tag("zero-tag", Some(0)),
+                make_tag("indie", Some(5)),
+            ]),
+            ..Default::default()
+        };
+
+        assert_eq!(extract_top_genres(Some(&rg)), vec!["rock", "indie"]);
+    }
+
+    #[test]
+    fn extract_top_genres_sorts_dedups_case_insensitively_and_limits_to_3() {
+        let rg = ReleaseGroup {
+            genres: Some(vec![
+                make_genre("Rock", Some(20)),
+                make_genre("Jazz", Some(5)),
+                make_genre("Electronic", Some(50)),
+                make_genre("Ambient", Some(15)),
+            ]),
+            tags: Some(vec![
+                make_tag("rock", Some(10)),
+                make_tag("ELECTRONIC", Some(1)),
+            ]),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            extract_top_genres(Some(&rg)),
+            vec!["Electronic", "Rock", "Ambient"]
+        );
+    }
 }

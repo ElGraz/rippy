@@ -1,17 +1,32 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use owo_colors::OwoColorize;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 
-/// Core prompt function shared by all input helpers.
-/// Writes the formatted prompt to stdout and reads one line from stdin.
-#[must_use]
-pub fn read_line(prompt: &str) -> Result<String> {
-    print!("  {}", prompt.bold());
-    io::stdout().flush()?;
+/// Core prompt helper reading from an arbitrary `BufRead` and writing to `Write`.
+/// Returns an error on EOF so callers do not spin in an infinite loop.
+pub(crate) fn read_line_from<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+) -> Result<String> {
+    write!(writer, "  {}", prompt.bold())?;
+    writer.flush()?;
 
     let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
+    let bytes_read = reader.read_line(&mut input)?;
+    if bytes_read == 0 {
+        return Err(anyhow!("Unexpected end of input."));
+    }
     Ok(input.trim().to_lowercase())
+}
+
+pub(crate) fn confirm_from<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+) -> Result<bool> {
+    let input = read_line_from(reader, writer, &format!("{0} [y/N] ", prompt))?;
+    Ok(matches!(input.as_str(), "y" | "yes"))
 }
 
 /// Prompt the user for a yes/no confirmation.
@@ -19,8 +34,31 @@ pub fn read_line(prompt: &str) -> Result<String> {
 /// Accepts "y" or "yes" for true; everything else (including empty) is false.
 #[must_use]
 pub fn confirm(prompt: &str) -> Result<bool> {
-    let input = read_line(&format!("{0} [y/N] ", prompt))?;
-    Ok(matches!(input.as_str(), "y" | "yes"))
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stdout = io::stdout();
+    confirm_from(&mut reader, &mut stdout, prompt)
+}
+
+pub(crate) fn choose_from<T, R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+    mut options: Vec<T>,
+) -> Result<T> {
+    if options.is_empty() {
+        return Err(anyhow!("Cannot choose from an empty list of options."));
+    }
+
+    loop {
+        let input = read_line_from(reader, writer, &format!("{0} [1-{1}] ", prompt, options.len()))?;
+
+        if let Some(zero_based) = input.parse::<usize>().ok().and_then(|idx| idx.checked_sub(1))
+            && zero_based < options.len()
+        {
+            return Ok(options.remove(zero_based));
+        }
+    }
 }
 
 /// Prompt the user to select from numbered options, then return the chosen option.
@@ -28,15 +66,8 @@ pub fn confirm(prompt: &str) -> Result<bool> {
 /// Keeps asking until the user enters a valid index in `[1..=options.len()]`.
 #[must_use]
 pub fn choose<T>(prompt: &str, options: Vec<T>) -> Result<T> {
-    let mut options = options;
-    loop {
-        let input = read_line(&format!("{0} [1-{1}] ", prompt, options.len()))?;
-
-        if let Ok(idx) = input.parse::<usize>() {
-            match options.get(idx - 1) {
-                Some(_) => return Ok(options.remove(idx - 1)),
-                None => continue, // silently re-prompt for out-of-range
-            }
-        }
-    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stdout = io::stdout();
+    choose_from(&mut reader, &mut stdout, prompt, options)
 }

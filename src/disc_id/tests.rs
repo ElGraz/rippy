@@ -135,3 +135,32 @@ fn hash_input_format_with_single_track() {
     // The first 4 characters should be "0101" (first_track=01, last_track=01)
     assert_eq!(&hash_input[0..4], "0101");
 }
+
+#[test]
+fn compute_from_offsets_matches_manual_hash() {
+    let track_lbas = [0, 500, 1000];
+    let disc_id = super::compute_from_offsets(1, 3, 1500, &track_lbas).unwrap();
+
+    let mut offsets = vec![1651i32, 150, 650, 1150];
+    offsets.extend((4..=99).map(|_| 0i32));
+    let mut hash_input = format!("{:02X}{:02X}", 1u8, 3u8);
+    for offset in &offsets {
+        hash_input.push_str(&format!("{:08X}", offset));
+    }
+
+    assert_eq!(disc_id, hash_to_disc_id(&hash_input));
+}
+
+#[test]
+fn compute_from_offsets_rejects_invalid_track_bounds() {
+    assert!(super::compute_from_offsets(0, 1, 1000, &[0, 500]).is_err());
+    assert!(super::compute_from_offsets(2, 1, 1000, &[]).is_err());
+    assert!(super::compute_from_offsets(1, 100, 1000, &[0; 100]).is_err());
+    assert!(super::compute_from_offsets(1, 3, 1000, &[0, 500]).is_err());
+}
+
+#[test]
+fn compute_from_offsets_rejects_lba_overflow() {
+    assert!(super::compute_from_offsets(1, 1, i32::MAX, &[0]).is_err());
+    assert!(super::compute_from_offsets(1, 1, 1000, &[i32::MAX]).is_err());
+}
