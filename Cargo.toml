@@ -9,19 +9,19 @@ anyhow = "1"
 ctrlc = "3"
 musicbrainz_rs = { version = "0.15", features = ["sync", "rustls"] }
 flac-codec = "1"
-libcdio-sys = { version = "2", features = ["paranoia", "cdda"] }
-sha1 = "0"
-base64 = "0"
+libcdio-sys = { version = "3", features = ["paranoia", "cdda"] }
+sha1 = "0.11"
+base64 = "0.23"
 owo-colors = "4"
 xdg = "3"
-serde = "1"
-toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 
 [dev-dependencies]
 serde_json = "1"
 
 [build-dependencies]
-system-deps = "7"
+system-deps = "10"
 
 [package.metadata.system-deps]
 libcdio = "2"
