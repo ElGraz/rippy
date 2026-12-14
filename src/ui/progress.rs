@@ -96,7 +96,7 @@ pub(crate) fn format_progress(
     let speed_eta = format_speed_and_eta(done, total, elapsed);
 
     Some(format!(
-        "\r\x1b[2K  {}{} {} [{}]{}",
+        "\r\x1b[2K  {} {} {} [{}]{}",
         spinner,
         status,
         bar,
@@ -134,16 +134,14 @@ impl ProgressShared {
 
     fn active_glyph(&self, lookup: fn(u8) -> &'static str) -> &'static str {
         let code = self.glyph_code.load(Ordering::Acquire);
-        if code == 0 {
-            return " ";
+        if code != 0 {
+            let now_ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let set_ms = self.glyph_set_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(set_ms) < GLYPH_HOLD_MS {
+                return lookup(code);
+            }
         }
-        let now_ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let set_ms = self.glyph_set_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(set_ms) < GLYPH_HOLD_MS {
-            lookup(code)
-        } else {
-            " "
-        }
+        lookup(0)
     }
 }
 
@@ -355,10 +353,11 @@ mod tests {
     #[test]
     fn progress_bar_thread_starts_updates_pauses_and_finishes_cleanly() {
         fn lookup(code: u8) -> &'static str {
-            if code == 1 { "🔧" } else { " " }
+            if code == 1 { "🔧" } else { "💿" }
         }
         let bar = ProgressBar::start(0, 100, lookup);
         let shared = bar.shared();
+        assert_eq!(shared.active_glyph(lookup), "💿");
         shared.set_glyph_code(1);
         assert_eq!(shared.active_glyph(lookup), "🔧");
         bar.set_sector(50);
