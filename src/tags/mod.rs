@@ -2,7 +2,17 @@ use flac_codec::metadata::VorbisComment;
 
 use crate::models::{AlbumMetadata, TrackMetadata};
 
-/// Builds a Vorbis comment block from track metadata.
+/// Extracts a 4-digit year prefix from an ISO-like date string (e.g. `"1994-09-20"` -> `"1994"`).
+fn year_prefix(date: &str) -> &str {
+    let trimmed = date.trim();
+    if trimmed.len() >= 4 && trimmed.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        &trimmed[..4]
+    } else {
+        ""
+    }
+}
+
+/// Builds a Vorbis comment block from album and track metadata.
 #[must_use]
 pub fn build_comments(
     album: &AlbumMetadata,
@@ -11,42 +21,72 @@ pub fn build_comments(
 ) -> VorbisComment {
     let mut comments = VorbisComment::default();
 
-    // Required fields
-    let _ = comments.insert("TITLE", &meta.title);
-    let _ = comments.insert("ARTIST", &meta.artist);
-    let _ = comments.insert("ALBUM", &meta.album);
-    let _ = comments.insert("TRACKNUMBER", &meta.number.to_string());
-    let _ = comments.insert("TRACKTOTAL", &total_tracks.to_string());
-
-    macro_rules! try_insert {
-        ($key:expr, $value:expr) => {
-            if !$value.is_empty() {
-                let _ = comments.insert($key, &$value);
-            }
-        };
-    }
-
-    // Genre: insert only from track metadata (which already includes album genres).
-    // Avoid inserting twice by using try_insert on meta.genre.
-    for genre in &meta.genre {
-        try_insert!("GENRE", genre);
+    let track_num = meta.number.to_string();
+    let total_tracks = total_tracks.to_string();
+    for (k, v) in [
+        ("TITLE", meta.title.as_str()),
+        ("ARTIST", meta.artist.as_str()),
+        ("ALBUM", meta.album.as_str()),
+        ("TRACKNUMBER", track_num.as_str()),
+        ("TRACKTOTAL", total_tracks.as_str()),
+        ("TOTALTRACKS", total_tracks.as_str()),
+    ] {
+        comments.insert(k, v);
     }
 
     if album.disc_count > 1 {
-        let _ = comments.insert("DISCNUMBER", &album.disc_number.to_string());
-        let _ = comments.insert("TOTALDISCS", &album.disc_count.to_string());
+        let disc_num = album.disc_number.to_string();
+        let disc_total = album.disc_count.to_string();
+        comments.insert("DISCNUMBER", &disc_num);
+        comments.insert("DISCTOTAL", &disc_total);
+        comments.insert("TOTALDISCS", &disc_total);
     }
 
-    try_insert!("ALBUMARTIST", &meta.album_artist);
-    try_insert!("DATE", &meta.date);
-    try_insert!("RELEASESTATUS", &meta.release_status);
-    try_insert!("MUSICBRAINZ_ALBUMID", &meta.album_id);
-    try_insert!("BARCODE", &meta.barcode);
-    try_insert!("MUSICBRAINZ_TRACKID", &meta.track_id);
-    try_insert!("MUSICBRAINZ_RELEASEGROUPID", &meta.release_group_id);
-    try_insert!("MEDIA", &meta.media_format);
-    try_insert!("RELEASEPACKAGING", &meta.packaging);
-    try_insert!("RELEASECOUNTRY", &meta.country);
+    if album.is_compilation {
+        comments.insert("COMPILATION", "1");
+    }
+
+    let single_tags = [
+        ("ALBUMARTIST", meta.album_artist.as_str()),
+        ("ARTISTSORT", meta.artist_sort.as_str()),
+        ("ALBUMARTISTSORT", album.album_artist_sort.as_str()),
+        ("DISCSUBTITLE", album.disc_subtitle.as_str()),
+        ("DATE", meta.date.as_str()),
+        ("ORIGINALDATE", album.original_date.as_str()),
+        ("ORIGINALYEAR", year_prefix(&album.original_date)),
+        ("RELEASESTATUS", meta.release_status.as_str()),
+        ("MEDIA", meta.media_format.as_str()),
+        ("RELEASEPACKAGING", meta.packaging.as_str()),
+        ("RELEASECOUNTRY", meta.country.as_str()),
+        ("BARCODE", meta.barcode.as_str()),
+        ("ASIN", album.asin.as_str()),
+        ("SCRIPT", album.script.as_str()),
+        ("LANGUAGE", album.language.as_str()),
+        ("MUSICBRAINZ_ALBUMID", meta.album_id.as_str()),
+        ("MUSICBRAINZ_DISCID", album.disc_id.as_str()),
+        ("MUSICBRAINZ_TRACKID", meta.track_id.as_str()),
+        ("MUSICBRAINZ_RELEASETRACKID", meta.release_track_id.as_str()),
+        ("MUSICBRAINZ_RELEASEGROUPID", meta.release_group_id.as_str()),
+    ];
+    for (k, v) in single_tags {
+        if !v.is_empty() {
+            comments.insert(k, v);
+        }
+    }
+
+    let multi_tags: [(&str, &[String]); 6] = [
+        ("GENRE", &meta.genre),
+        ("RELEASETYPE", &album.release_types),
+        ("LABEL", &album.labels),
+        ("CATALOGNUMBER", &album.catalog_numbers),
+        ("MUSICBRAINZ_ARTISTID", &meta.artist_ids),
+        ("MUSICBRAINZ_ALBUMARTISTID", &album.album_artist_ids),
+    ];
+    for (k, values) in multi_tags {
+        for v in values.iter().filter(|v| !v.is_empty()) {
+            comments.insert(k, v);
+        }
+    }
 
     comments
 }

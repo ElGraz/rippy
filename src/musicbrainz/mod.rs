@@ -9,8 +9,11 @@ use musicbrainz_rs::client::MusicBrainzClient;
 use musicbrainz_rs::entity::artist_credit::ArtistCredit;
 use musicbrainz_rs::entity::discid::Discid;
 use musicbrainz_rs::entity::genre::Genre;
+use musicbrainz_rs::entity::label::LabelInfo;
 use musicbrainz_rs::entity::release::{Release, ReleasePackaging, ReleaseStatus};
-use musicbrainz_rs::entity::release_group::ReleaseGroup;
+use musicbrainz_rs::entity::release_group::{
+    ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType,
+};
 use musicbrainz_rs::entity::tag::Tag;
 use serde::Deserialize;
 
@@ -61,28 +64,110 @@ pub(crate) enum DiscidLookupResponse {
     CdStub(CdStubResponse),
 }
 
+fn join_artist_credits(
+    credits: Option<&[ArtistCredit]>,
+    pick: impl Fn(&ArtistCredit) -> &str,
+) -> Option<String> {
+    let mut out = String::new();
+    for credit in credits? {
+        out.push_str(pick(credit));
+        if let Some(join) = &credit.joinphrase {
+            out.push_str(join);
+        }
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Formats a list of MusicBrainz `ArtistCredit` entries using their `joinphrase` values.
 #[must_use]
 pub(crate) fn format_artist_credits(credits: Option<&[ArtistCredit]>) -> Option<String> {
-    let credits = credits?;
-    if credits.is_empty() {
-        return None;
-    }
+    join_artist_credits(credits, |c| &c.name)
+}
 
-    let mut out = String::new();
-    for credit in credits {
-        out.push_str(&credit.name);
-        if let Some(joinphrase) = &credit.joinphrase {
-            out.push_str(joinphrase);
+/// Formats `ArtistCredit` entries using each artist's `sort_name` (falling back to credit name).
+#[must_use]
+pub(crate) fn format_artist_sort_names(credits: Option<&[ArtistCredit]>) -> Option<String> {
+    join_artist_credits(credits, |c| {
+        if c.artist.sort_name.trim().is_empty() {
+            &c.name
+        } else {
+            &c.artist.sort_name
         }
-    }
+    })
+}
 
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+/// Extracts unique, non-empty MusicBrainz artist MBIDs from an `ArtistCredit` slice in order.
+#[must_use]
+pub(crate) fn extract_artist_ids(credits: Option<&[ArtistCredit]>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    credits
+        .into_iter()
+        .flatten()
+        .map(|c| c.artist.id.trim())
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Extracts standard lowercase Picard `RELEASETYPE` values (primary + secondary) from a `ReleaseGroup`.
+#[must_use]
+pub(crate) fn extract_release_types(release_group: Option<&ReleaseGroup>) -> Vec<String> {
+    let Some(rg) = release_group else {
+        return Vec::new();
+    };
+    let primary = rg.primary_type.as_ref().and_then(|p| match p {
+        ReleaseGroupPrimaryType::Album => Some("album"),
+        ReleaseGroupPrimaryType::Single => Some("single"),
+        ReleaseGroupPrimaryType::Ep => Some("ep"),
+        ReleaseGroupPrimaryType::Broadcast => Some("broadcast"),
+        ReleaseGroupPrimaryType::Other => Some("other"),
+        _ => None,
+    });
+    let secondaries = rg.secondary_types.iter().filter_map(|s| match s {
+        ReleaseGroupSecondaryType::AudioDrama => Some("audio drama"),
+        ReleaseGroupSecondaryType::Audiobook => Some("audiobook"),
+        ReleaseGroupSecondaryType::Compilation => Some("compilation"),
+        ReleaseGroupSecondaryType::DjMix => Some("dj-mix"),
+        ReleaseGroupSecondaryType::Demo => Some("demo"),
+        ReleaseGroupSecondaryType::Interview => Some("interview"),
+        ReleaseGroupSecondaryType::Live => Some("live"),
+        ReleaseGroupSecondaryType::MixtapeStreet => Some("mixtape/street"),
+        ReleaseGroupSecondaryType::Remix => Some("remix"),
+        ReleaseGroupSecondaryType::Soundtrack => Some("soundtrack"),
+        ReleaseGroupSecondaryType::Spokenword => Some("spokenword"),
+        _ => None,
+    });
+
+    let mut seen = HashSet::new();
+    primary
+        .into_iter()
+        .chain(secondaries)
+        .filter(|t| seen.insert(*t))
+        .map(str::to_string)
+        .collect()
+}
+
+fn push_unique(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: Option<&str>) {
+    if let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty())
+        && seen.insert(val.to_lowercase())
+    {
+        out.push(val.to_string());
     }
+}
+
+/// Extracts unique, non-empty label names and catalog numbers from `release.label_info`.
+#[must_use]
+pub(crate) fn extract_labels_and_catalogs(
+    label_info: Option<&[LabelInfo]>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut labels, mut catalogs) = (Vec::new(), Vec::new());
+    let (mut seen_l, mut seen_c) = (HashSet::new(), HashSet::new());
+    for entry in label_info.into_iter().flatten() {
+        push_unique(&mut labels, &mut seen_l, entry.label.as_ref().map(|l| l.name.as_str()));
+        push_unique(&mut catalogs, &mut seen_c, entry.catalog_number.as_deref());
+    }
+    (labels, catalogs)
 }
 
 /// Converts a `ReleasePackaging` enum variant into its MusicBrainz display string.
@@ -180,7 +265,10 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
         .add_path_fragment(disc_id)
         .query()
         .add_parameter("fmt", "json")
-        .add_parameter("inc", "recordings+artist-credits+release-groups+genres+tags")
+        .add_parameter(
+            "inc",
+            "recordings+artist-credits+release-groups+genres+tags+labels",
+        )
         .to_uri()
         .map_err(|e| {
             anyhow::Error::new(e).context(format!("Invalid MusicBrainz URI for disc ID '{disc_id}'"))
@@ -221,7 +309,7 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
     unreachable!()
 }
 
-pub(crate) fn parse_cdstub(stub: CdStubResponse) -> AlbumMetadata {
+pub(crate) fn parse_cdstub(disc_id: &str, stub: CdStubResponse) -> AlbumMetadata {
     let title = if stub.title.trim().is_empty() {
         UNKNOWN_TITLE.to_string()
     } else {
@@ -232,6 +320,7 @@ pub(crate) fn parse_cdstub(stub: CdStubResponse) -> AlbumMetadata {
     } else {
         stub.artist
     };
+    let is_compilation = artist.eq_ignore_ascii_case("Various Artists");
 
     let mut tracks = Vec::with_capacity(stub.tracks.len());
     let mut track_artists = Vec::with_capacity(stub.tracks.len());
@@ -243,9 +332,11 @@ pub(crate) fn parse_cdstub(stub: CdStubResponse) -> AlbumMetadata {
     AlbumMetadata {
         title,
         artist,
+        disc_id: disc_id.to_string(),
         barcode: stub.barcode.unwrap_or_default(),
         tracks,
         track_artists,
+        is_compilation,
         ..Default::default()
     }
 }
@@ -267,45 +358,76 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
         };
 
         let disc_number = active_medium.position.unwrap_or(1);
+        let disc_subtitle = active_medium.title.unwrap_or_default();
         let media_format = active_medium.format.unwrap_or_default();
 
         let mut medium_tracks = active_medium.tracks.unwrap_or_default();
         medium_tracks.sort_by_key(|t| t.position);
 
         let mut tracks = Vec::with_capacity(medium_tracks.len());
+        let mut release_track_ids = Vec::with_capacity(medium_tracks.len());
         let mut track_artists = Vec::with_capacity(medium_tracks.len());
+        let mut track_artist_sorts = Vec::with_capacity(medium_tracks.len());
+        let mut track_artist_ids = Vec::with_capacity(medium_tracks.len());
         for t in medium_tracks {
-            let track_artist = format_artist_credits(t.artist_credit.as_deref()).or_else(|| {
-                t.recording
-                    .as_ref()
-                    .and_then(|r| format_artist_credits(r.artist_credit.as_deref()))
-            });
+            let effective_credits = t
+                .artist_credit
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .or_else(|| {
+                    t.recording
+                        .as_ref()
+                        .and_then(|r| r.artist_credit.as_deref())
+                        .filter(|c| !c.is_empty())
+                });
+            let track_artist = format_artist_credits(effective_credits);
+            let track_artist_sort = format_artist_sort_names(effective_credits);
+            let artist_ids = extract_artist_ids(effective_credits);
             let recording_id = t.recording.map(|r| r.id).unwrap_or_default();
+
             tracks.push((t.title, recording_id));
+            release_track_ids.push(t.id);
             track_artists.push(track_artist);
+            track_artist_sorts.push(track_artist_sort);
+            track_artist_ids.push(artist_ids);
         }
 
-        let artist = format_artist_credits(release.artist_credit.as_deref())
-            .unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
+        let credits = release.artist_credit.as_deref();
+        let artist = format_artist_credits(credits).unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
+        let album_artist_sort = format_artist_sort_names(credits).unwrap_or_default();
+        let album_artist_ids = extract_artist_ids(credits);
 
-        let release_group_id = release
-            .release_group
-            .as_ref()
-            .map(|rg| rg.id.clone())
+        let rg = release.release_group.as_ref();
+        let release_group_id = rg.map(|g| g.id.clone()).unwrap_or_default();
+        let original_date = rg
+            .and_then(|g| g.first_release_date.as_ref())
+            .map(|d| d.0.clone())
             .unwrap_or_default();
+        let release_types = extract_release_types(rg);
+        let is_compilation = release_types.iter().any(|t| t == "compilation")
+            || artist.eq_ignore_ascii_case("Various Artists");
 
-        let genre = extract_top_genres(
-            release.release_group.as_ref(),
-            release.genres.as_deref(),
-            release.tags.as_deref(),
-        );
+        let (labels, catalog_numbers) = extract_labels_and_catalogs(release.label_info.as_deref());
+
+        let tr = release.text_representation.as_ref();
+        let script = tr
+            .and_then(|t| t.script.as_ref())
+            .map_or_else(String::new, |s| s.code().into());
+        let language = tr
+            .and_then(|t| t.language.as_ref())
+            .map_or_else(String::new, |l| l.code().into());
+
+        let genre = extract_top_genres(rg, release.genres.as_deref(), release.tags.as_deref());
 
         albums.push(AlbumMetadata {
             title: release.title,
             artist,
+            album_artist_sort,
             album_id: release.id,
+            disc_id: disc_id.to_string(),
             barcode: release.barcode.unwrap_or_default(),
             release_group_id,
+            album_artist_ids,
             media_format,
             packaging: release
                 .packaging
@@ -317,15 +439,27 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
             genre,
             disc_number,
             disc_count,
+            disc_subtitle,
             tracks,
+            release_track_ids,
             track_artists,
+            track_artist_sorts,
+            track_artist_ids,
             date: release.date.map(|d| d.0).unwrap_or_default(),
+            original_date,
             release_status: release
                 .status
                 .as_ref()
                 .and_then(format_release_status)
                 .unwrap_or_default()
                 .to_string(),
+            release_types,
+            is_compilation,
+            labels,
+            catalog_numbers,
+            asin: release.asin.unwrap_or_default(),
+            script,
+            language,
         });
     }
 
@@ -346,7 +480,7 @@ pub fn fetch_album_metadata(disc_id: &str) -> Result<LookupResult> {
                 Ok(LookupResult::Releases(albums))
             }
         }
-        DiscidLookupResponse::CdStub(stub) => Ok(LookupResult::CdStub(parse_cdstub(stub))),
+        DiscidLookupResponse::CdStub(stub) => Ok(LookupResult::CdStub(parse_cdstub(disc_id, stub))),
     }
 }
 
@@ -683,10 +817,12 @@ mod tests {
             ],
         };
 
-        let album = parse_cdstub(stub);
+        let album = parse_cdstub("STUB_DISC_1", stub);
         assert_eq!(album.title, "Indie Demo");
         assert_eq!(album.artist, "Local Band");
+        assert_eq!(album.disc_id, "STUB_DISC_1");
         assert_eq!(album.barcode, "012345678905");
+        assert!(!album.is_compilation);
         assert_eq!(
             album.tracks,
             vec![
@@ -712,9 +848,10 @@ mod tests {
             }],
         };
 
-        let album = parse_cdstub(stub);
+        let album = parse_cdstub("STUB_DISC_2", stub);
         assert_eq!(album.title, UNKNOWN_TITLE);
         assert_eq!(album.artist, UNKNOWN_ARTIST);
+        assert_eq!(album.disc_id, "STUB_DISC_2");
         assert_eq!(album.track_artists, vec![None]);
     }
 
@@ -733,7 +870,7 @@ mod tests {
         let cdstub_json = r#"{
             "id": "STUB_ID_456",
             "title": "Garage Tape",
-            "artist": "The Garages",
+            "artist": "Various Artists",
             "barcode": "987654321",
             "count": 2,
             "tracks": [
@@ -744,9 +881,11 @@ mod tests {
         let parsed: DiscidLookupResponse = serde_json::from_str(cdstub_json).unwrap();
         match parsed {
             DiscidLookupResponse::CdStub(stub) => {
-                let album = parse_cdstub(stub);
+                let album = parse_cdstub("STUB_ID_456", stub);
                 assert_eq!(album.title, "Garage Tape");
-                assert_eq!(album.artist, "The Garages");
+                assert_eq!(album.artist, "Various Artists");
+                assert_eq!(album.disc_id, "STUB_ID_456");
+                assert!(album.is_compilation);
                 assert_eq!(album.tracks.len(), 2);
                 assert_eq!(album.track_artists, vec![None, Some("Feat X".to_string())]);
             }
@@ -826,10 +965,187 @@ mod tests {
 
         let albums = parse_releases("ANY_DISC", vec![empty_media_release, fallback_release]);
         assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].disc_id, "ANY_DISC");
         assert_eq!(albums[0].artist, UNKNOWN_ARTIST);
         assert_eq!(albums[0].packaging, "");
         assert_eq!(albums[0].release_status, "bootleg");
         assert_eq!(albums[0].disc_number, 1);
         assert_eq!(albums[0].genre, vec!["live"]);
+    }
+
+    #[test]
+    fn format_artist_sort_names_joins_and_falls_back() {
+        let mut c1 = make_credit("The Beatles", Some(" & "));
+        c1.artist.sort_name = "Beatles, The".to_string();
+        let mut c2 = make_credit("Billy Preston", None);
+        c2.artist.sort_name = String::new(); // falls back to credit name
+
+        assert_eq!(
+            format_artist_sort_names(Some(&[c1, c2])),
+            Some("Beatles, The & Billy Preston".to_string())
+        );
+        assert_eq!(format_artist_sort_names(None), None);
+        assert_eq!(format_artist_sort_names(Some(&[])), None);
+    }
+
+    #[test]
+    fn extract_artist_ids_dedupes_and_skips_empty() {
+        let mut c1 = make_credit("A", Some(" & "));
+        c1.artist.id = "id-1".to_string();
+        let mut c2 = make_credit("B", Some(" feat. "));
+        c2.artist.id = "id-1".to_string(); // duplicate
+        let mut c3 = make_credit("C", None);
+        c3.artist.id = "   ".to_string(); // empty
+        let mut c4 = make_credit("D", None);
+        c4.artist.id = "id-2".to_string();
+
+        assert_eq!(
+            extract_artist_ids(Some(&[c1, c2, c3, c4])),
+            vec!["id-1".to_string(), "id-2".to_string()]
+        );
+        assert!(extract_artist_ids(None).is_empty());
+    }
+
+    #[test]
+    fn parse_releases_extracts_rich_metadata_from_json() {
+        let json = r#"{
+            "id": "RICH_DISC_ID",
+            "offset-count": 2,
+            "sectors": 30000,
+            "offsets": [150, 15000],
+            "releases": [{
+                "id": "rel-rich-1",
+                "title": "Live Anthology",
+                "status": "Official",
+                "date": "2020-11-15",
+                "country": "GB",
+                "barcode": "5099900000001",
+                "asin": "B08XYZ1234",
+                "packaging": "Digipak",
+                "text-representation": {
+                    "language": "eng",
+                    "script": "Latn"
+                },
+                "artist-credit": [{
+                    "name": "The Cure",
+                    "artist": {
+                        "id": "artist-cure",
+                        "name": "The Cure",
+                        "sort-name": "Cure, The"
+                    }
+                }],
+                "release-group": {
+                    "id": "rg-rich-1",
+                    "title": "Live Anthology",
+                    "primary-type": "Album",
+                    "secondary-types": ["Compilation", "Live"],
+                    "first-release-date": "1993-10-05"
+                },
+                "label-info": [
+                    {
+                        "catalog-number": "FIXCD 22",
+                        "label": { "id": "lbl-1", "name": "Fiction Records" }
+                    },
+                    {
+                        "catalog-number": "FIXCD 22",
+                        "label": { "id": "lbl-1", "name": "Fiction Records" }
+                    },
+                    {
+                        "catalog-number": "519 999-2",
+                        "label": { "id": "lbl-2", "name": "Polydor" }
+                    }
+                ],
+                "media": [{
+                    "id": "med-rich-1",
+                    "position": 2,
+                    "title": "Paris Concert",
+                    "format": "CD",
+                    "track-count": 2,
+                    "discs": [{
+                        "id": "RICH_DISC_ID",
+                        "offset-count": 2,
+                        "sectors": 30000,
+                        "offsets": [150, 15000]
+                    }],
+                    "tracks": [
+                        {
+                            "id": "rel-trk-1",
+                            "number": "1",
+                            "position": 1,
+                            "title": "The Figurehead",
+                            "artist-credit": [
+                                {
+                                    "name": "The Cure",
+                                    "joinphrase": " feat. ",
+                                    "artist": {
+                                        "id": "artist-cure",
+                                        "name": "The Cure",
+                                        "sort-name": "Cure, The"
+                                    }
+                                },
+                                {
+                                    "name": "Guest",
+                                    "artist": {
+                                        "id": "artist-guest",
+                                        "name": "Guest",
+                                        "sort-name": "Guest, Special"
+                                    }
+                                }
+                            ],
+                            "recording": {
+                                "id": "rec-1",
+                                "title": "The Figurehead"
+                            }
+                        },
+                        {
+                            "id": "rel-trk-2",
+                            "number": "2",
+                            "position": 2,
+                            "title": "One Hundred Years",
+                            "recording": {
+                                "id": "rec-2",
+                                "title": "One Hundred Years"
+                            }
+                        }
+                    ]
+                }]
+            }]
+        }"#;
+
+        let parsed: DiscidLookupResponse = serde_json::from_str(json).unwrap();
+        let DiscidLookupResponse::Discid(discid) = parsed else {
+            panic!("expected Discid variant");
+        };
+        let albums = parse_releases("RICH_DISC_ID", discid.releases.unwrap_or_default());
+        assert_eq!(albums.len(), 1);
+        let album = &albums[0];
+
+        assert_eq!(album.disc_id, "RICH_DISC_ID");
+        assert_eq!(album.artist, "The Cure");
+        assert_eq!(album.album_artist_sort, "Cure, The");
+        assert_eq!(album.album_artist_ids, vec!["artist-cure"]);
+        assert_eq!(album.disc_number, 2);
+        assert_eq!(album.disc_subtitle, "Paris Concert");
+        assert_eq!(album.original_date, "1993-10-05");
+        assert_eq!(album.release_types, vec!["album", "compilation", "live"]);
+        assert!(album.is_compilation);
+        assert_eq!(album.labels, vec!["Fiction Records", "Polydor"]);
+        assert_eq!(album.catalog_numbers, vec!["FIXCD 22", "519 999-2"]);
+        assert_eq!(album.asin, "B08XYZ1234");
+        assert_eq!(album.script, "Latn");
+        assert_eq!(album.language, "eng");
+
+        assert_eq!(album.release_track_ids, vec!["rel-trk-1", "rel-trk-2"]);
+        assert_eq!(
+            album.track_artist_sorts,
+            vec![Some("Cure, The feat. Guest, Special".to_string()), None]
+        );
+        assert_eq!(
+            album.track_artist_ids,
+            vec![
+                vec!["artist-cure".to_string(), "artist-guest".to_string()],
+                vec![],
+            ]
+        );
     }
 }

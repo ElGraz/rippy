@@ -15,9 +15,9 @@ fn sample_meta() -> TrackMetadata {
         packaging: "Jewel Case".into(),
         country: "US".into(),
         genre: vec!["Rock".to_string()],
-        disc_number: Some(1),
         date: "2024-01-01".into(),
         release_status: "official".into(),
+        ..Default::default()
     }
 }
 
@@ -26,18 +26,11 @@ fn sample_album() -> AlbumMetadata {
         title: "Test Album".into(),
         artist: "Test Artist".into(),
         album_id: "abc123".into(),
-        barcode: String::new(),
-        release_group_id: String::new(),
         media_format: "Audio CD".into(),
-        packaging: String::new(),
-        country: String::new(),
         genre: vec!["Rock".to_string()], // album has a genre
         disc_number: 1,
         disc_count: 2,
-        tracks: vec![],
-        track_artists: vec![],
-        date: String::new(),
-        release_status: String::new(),
+        ..Default::default()
     }
 }
 
@@ -49,6 +42,7 @@ fn comments_includes_required_fields() {
     assert_eq!(comments.get("ALBUM"), Some("Test Album"));
     assert_eq!(comments.get("TRACKNUMBER"), Some("1"));
     assert_eq!(comments.get("TRACKTOTAL"), Some("10"));
+    assert_eq!(comments.get("TOTALTRACKS"), Some("10"));
 }
 
 #[test]
@@ -67,7 +61,76 @@ fn comments_includes_optional_fields_with_exact_values() {
     assert_eq!(comments.get("RELEASEPACKAGING"), Some("Jewel Case"));
     assert_eq!(comments.get("RELEASECOUNTRY"), Some("US"));
     assert_eq!(comments.get("DISCNUMBER"), Some("1"));
+    assert_eq!(comments.get("DISCTOTAL"), Some("2"));
     assert_eq!(comments.get("TOTALDISCS"), Some("2"));
+}
+
+#[test]
+fn comments_includes_rich_musicbrainz_and_compilation_tags() {
+    let mut album = sample_album();
+    album.disc_id = "DISC_ID_123".into();
+    album.album_artist_sort = "Artist, Album".into();
+    album.album_artist_ids = vec!["alb-art-1".into()];
+    album.disc_subtitle = "Acoustic Sessions".into();
+    album.original_date = "1994-09-20".into();
+    album.release_types = vec!["album".into(), "compilation".into()];
+    album.is_compilation = true;
+    album.labels = vec!["Warp Records".into(), "Rough Trade".into()];
+    album.catalog_numbers = vec!["WARPCD1".into(), "RT001".into()];
+    album.asin = "B000002UB3".into();
+    album.script = "Latn".into();
+    album.language = "eng".into();
+
+    let mut meta = sample_meta();
+    meta.artist_sort = "Artist, Test".into();
+    meta.artist_ids = vec!["art-1".into(), "art-2".into()];
+    meta.release_track_id = "rel-trk-999".into();
+
+    let comments = build_comments(&album, &meta, 10);
+    assert_eq!(comments.get("MUSICBRAINZ_DISCID"), Some("DISC_ID_123"));
+    assert_eq!(comments.get("ARTISTSORT"), Some("Artist, Test"));
+    assert_eq!(comments.get("ALBUMARTISTSORT"), Some("Artist, Album"));
+    assert_eq!(
+        comments.all("MUSICBRAINZ_ARTISTID").collect::<Vec<_>>(),
+        vec!["art-1", "art-2"]
+    );
+    assert_eq!(
+        comments.all("MUSICBRAINZ_ALBUMARTISTID").collect::<Vec<_>>(),
+        vec!["alb-art-1"]
+    );
+    assert_eq!(
+        comments.get("MUSICBRAINZ_RELEASETRACKID"),
+        Some("rel-trk-999")
+    );
+    assert_eq!(comments.get("DISCSUBTITLE"), Some("Acoustic Sessions"));
+    assert_eq!(comments.get("ORIGINALDATE"), Some("1994-09-20"));
+    assert_eq!(comments.get("ORIGINALYEAR"), Some("1994"));
+    assert_eq!(
+        comments.all("RELEASETYPE").collect::<Vec<_>>(),
+        vec!["album", "compilation"]
+    );
+    assert_eq!(comments.get("COMPILATION"), Some("1"));
+    assert_eq!(
+        comments.all("LABEL").collect::<Vec<_>>(),
+        vec!["Warp Records", "Rough Trade"]
+    );
+    assert_eq!(
+        comments.all("CATALOGNUMBER").collect::<Vec<_>>(),
+        vec!["WARPCD1", "RT001"]
+    );
+    assert_eq!(comments.get("ASIN"), Some("B000002UB3"));
+    assert_eq!(comments.get("SCRIPT"), Some("Latn"));
+    assert_eq!(comments.get("LANGUAGE"), Some("eng"));
+}
+
+#[test]
+fn year_prefix_validates_four_digits() {
+    assert_eq!(year_prefix("1994-09-20"), "1994");
+    assert_eq!(year_prefix("2001"), "2001");
+    assert_eq!(year_prefix("  1985-03 "), "1985");
+    assert_eq!(year_prefix("94"), "");
+    assert_eq!(year_prefix("abcd-01-01"), "");
+    assert_eq!(year_prefix(""), "");
 }
 
 #[test]
@@ -98,6 +161,7 @@ fn comments_omits_disc_tags_for_single_disc_albums() {
     album.disc_number = 1;
     let comments = build_comments(&album, &sample_meta(), 10);
     assert!(comments.get("DISCNUMBER").is_none());
+    assert!(comments.get("DISCTOTAL").is_none());
     assert!(comments.get("TOTALDISCS").is_none());
 }
 
@@ -126,6 +190,7 @@ fn tracktotal_contains_correct_value() {
     let meta = TrackMetadata::default();
     let comments = build_comments(&sample_album(), &meta, 42);
     assert_eq!(comments.get("TRACKTOTAL").unwrap(), "42");
+    assert_eq!(comments.get("TOTALTRACKS").unwrap(), "42");
 }
 
 #[test]
@@ -147,20 +212,38 @@ fn empty_metadata_has_no_optional_fields() {
     assert!(comments.get("ALBUM").is_some());
     assert!(comments.get("TRACKNUMBER").is_some());
     assert!(comments.get("TRACKTOTAL").is_some());
+    assert!(comments.get("TOTALTRACKS").is_some());
 
     let optional_keys = [
         "ALBUMARTIST",
+        "ARTISTSORT",
+        "ALBUMARTISTSORT",
+        "DISCSUBTITLE",
         "DATE",
+        "ORIGINALDATE",
+        "ORIGINALYEAR",
         "RELEASESTATUS",
+        "RELEASETYPE",
+        "COMPILATION",
         "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_DISCID",
         "BARCODE",
+        "ASIN",
+        "SCRIPT",
+        "LANGUAGE",
+        "LABEL",
+        "CATALOGNUMBER",
         "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ_RELEASETRACKID",
         "MUSICBRAINZ_RELEASEGROUPID",
+        "MUSICBRAINZ_ARTISTID",
+        "MUSICBRAINZ_ALBUMARTISTID",
         "MEDIA",
         "RELEASEPACKAGING",
         "RELEASECOUNTRY",
         "GENRE",
         "DISCNUMBER",
+        "DISCTOTAL",
         "TOTALDISCS",
     ];
     for key in optional_keys {

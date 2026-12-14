@@ -188,7 +188,10 @@ fn main() {
     // Initialize Ctrl+C handler before starting the long-running rip process.
     utils::signal::init_handler();
 
-    let rip_metadata = metadata.unwrap_or_default();
+    let mut rip_metadata = metadata.unwrap_or_default();
+    if rip_metadata.disc_id.is_empty() {
+        rip_metadata.disc_id.clone_from(&disc_info.id);
+    }
     match rip_tracks(
         &mut device,
         first_track,

@@ -33,17 +33,9 @@ fn track_metadata_no_disc_number() {
         artist: "Solo Artist".to_string(),
         album_artist: "Solo Artist".to_string(),
         album: "Solo Album".to_string(),
-        album_id: String::new(),
-        barcode: String::new(),
-        track_id: String::new(),
-        release_group_id: String::new(),
-        media_format: String::new(),
-        packaging: String::new(),
-        country: String::new(),
-        genre: Vec::new(),
-        disc_number: None,
         date: "2024-01-01".to_string(),
         release_status: "official".to_string(),
+        ..Default::default()
     };
 
     assert_eq!(meta.number, 3);
@@ -61,16 +53,15 @@ fn album_metadata_construction() {
         media_format: "Audio CD".to_string(),
         packaging: "Digipak".to_string(),
         country: "US".to_string(),
-        genre: Vec::new(),
         disc_number: 1,
         disc_count: 1,
         tracks: vec![
             ("Track One".to_string(), "track-uuid-1".to_string()),
             ("Track Two".to_string(), "track-uuid-2".to_string()),
         ],
-        track_artists: Vec::new(),
         date: "2024-06-15".to_string(),
         release_status: "official".to_string(),
+        ..Default::default()
     };
 
     assert_eq!(meta.title, "Album Title");
@@ -100,19 +91,9 @@ fn album_metadata_debug_output() {
     let meta = AlbumMetadata {
         title: "Test".into(),
         artist: "Artist".into(),
-        album_id: String::new(),
-        barcode: String::new(),
-        release_group_id: String::new(),
-        media_format: String::new(),
-        packaging: String::new(),
-        country: String::new(),
-        genre: Vec::new(),
         disc_number: 2,
         disc_count: 3,
-        tracks: vec![],
-        track_artists: vec![],
-        date: String::new(),
-        release_status: String::new(),
+        ..Default::default()
     };
     let debug_str = format!("{:?}", meta);
     assert!(debug_str.contains("AlbumMetadata"));
@@ -203,4 +184,33 @@ fn from_album_handles_non_one_first_track_and_empty_track_artist() {
     assert_eq!(t3.number, 3);
     assert_eq!(t3.title, "Second Audio");
     assert_eq!(t3.artist, "Guest");
+}
+
+#[test]
+fn from_album_propagates_and_overrides_rich_metadata() {
+    let album = AlbumMetadata {
+        title: "Greatest Hits".into(),
+        artist: "The Band".into(),
+        album_artist_sort: "Band, The".into(),
+        album_artist_ids: vec!["aa-1".into()],
+        tracks: vec![
+            ("Track A".into(), "rec-a".into()),
+            ("Track B".into(), "rec-b".into()),
+        ],
+        release_track_ids: vec!["rel-trk-a".into(), "rel-trk-b".into()],
+        track_artists: vec![Some("Guest Star".into()), None],
+        track_artist_sorts: vec![Some("Star, Guest".into()), None],
+        track_artist_ids: vec![vec!["guest-1".into(), "guest-2".into()], vec![]],
+        ..Default::default()
+    };
+
+    let t1 = TrackMetadata::from_album(1, 1, &album);
+    assert_eq!(t1.artist_sort, "Star, Guest");
+    assert_eq!(t1.artist_ids, vec!["guest-1", "guest-2"]);
+    assert_eq!(t1.release_track_id, "rel-trk-a");
+
+    let t2 = TrackMetadata::from_album(2, 1, &album);
+    assert_eq!(t2.artist_sort, "Band, The");
+    assert_eq!(t2.artist_ids, vec!["aa-1"]);
+    assert_eq!(t2.release_track_id, "rel-trk-b");
 }
