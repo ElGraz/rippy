@@ -137,9 +137,9 @@ fn hash_input_format_with_single_track() {
 }
 
 #[test]
-fn compute_from_offsets_matches_manual_hash() {
+fn compute_from_offsets_matches_manual_hash_and_builds_submission_url() {
     let track_lbas = [0, 500, 1000];
-    let disc_id = super::compute_from_offsets(1, 3, 1500, &track_lbas, false).unwrap();
+    let info = super::compute_from_offsets(1, 3, 1500, &track_lbas, false).unwrap();
 
     let mut offsets = vec![1651i32, 150, 650, 1150];
     offsets.extend((4..=99).map(|_| 0i32));
@@ -148,7 +148,12 @@ fn compute_from_offsets_matches_manual_hash() {
         hash_input.push_str(&format!("{:08X}", offset));
     }
 
-    assert_eq!(disc_id, hash_to_disc_id(&hash_input));
+    let expected_id = hash_to_disc_id(&hash_input);
+    assert_eq!(info.id, expected_id);
+    assert_eq!(
+        info.submission_url,
+        format!("https://musicbrainz.org/cdtoc/attach?id={expected_id}&tracks=3&toc=1+3+1651+150+650+1150")
+    );
 }
 
 #[test]

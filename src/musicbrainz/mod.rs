@@ -3,15 +3,18 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use musicbrainz_rs::api::ApiEndpointError;
+use musicbrainz_rs::MusicBrainzParser;
+use musicbrainz_rs::api_bindium::{ApiRequest, HTTPVerb};
 use musicbrainz_rs::client::MusicBrainzClient;
 use musicbrainz_rs::entity::artist_credit::ArtistCredit;
 use musicbrainz_rs::entity::discid::Discid;
+use musicbrainz_rs::entity::genre::Genre;
 use musicbrainz_rs::entity::release::{Release, ReleasePackaging, ReleaseStatus};
 use musicbrainz_rs::entity::release_group::ReleaseGroup;
-use musicbrainz_rs::prelude::*;
+use musicbrainz_rs::entity::tag::Tag;
+use serde::Deserialize;
 
-use crate::models::{AlbumMetadata, UNKNOWN_ARTIST};
+use crate::models::{AlbumMetadata, UNKNOWN_ARTIST, UNKNOWN_TITLE};
 
 const MAX_ATTEMPTS: usize = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
@@ -21,6 +24,42 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (https://github.com/ElGraz/rippy)"
 );
+
+/// Result of looking up a Disc ID on MusicBrainz.
+#[derive(Debug, Clone)]
+pub enum LookupResult {
+    /// One or more matching full MusicBrainz releases.
+    Releases(Vec<AlbumMetadata>),
+    /// No full release matched, but a MusicBrainz CDStub was returned.
+    CdStub(AlbumMetadata),
+    /// Neither a release nor a CDStub was found for this Disc ID.
+    NotFound,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CdStubTrack {
+    pub title: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+}
+
+/// MusicBrainz `/ws/2/discid/<id>` returns this shape when only a CDStub exists.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CdStubResponse {
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub barcode: Option<String>,
+    #[serde(default)]
+    pub tracks: Vec<CdStubTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DiscidLookupResponse {
+    Discid(Discid),
+    CdStub(CdStubResponse),
+}
 
 /// Formats a list of MusicBrainz `ArtistCredit` entries using their `joinphrase` values.
 #[must_use]
@@ -86,21 +125,18 @@ pub(crate) fn format_release_status(status: &ReleaseStatus) -> Option<&'static s
     }
 }
 
-/// Extracts up to the top 3 genres/tags from a ReleaseGroup, sorted by popularity.
-#[must_use]
-pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
-    let Some(rg) = release_group else {
-        return Vec::new();
-    };
-
-    let mut weighted: Vec<(String, u32)> = Vec::new();
-    if let Some(genres) = &rg.genres {
+fn push_genres_and_tags(
+    weighted: &mut Vec<(String, u32)>,
+    genres: Option<&[Genre]>,
+    tags: Option<&[Tag]>,
+) {
+    if let Some(genres) = genres {
         weighted.extend(genres.iter().filter_map(|g| {
             let count = g.count.unwrap_or(100);
             (count > 0).then(|| (g.name.clone(), count))
         }));
     }
-    if let Some(tags) = &rg.tags {
+    if let Some(tags) = tags {
         weighted.extend(tags.iter().filter_map(|t| {
             let count = t.count.unwrap_or(1);
             u32::try_from(count)
@@ -109,6 +145,20 @@ pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
                 .map(|c| (t.name.clone(), c))
         }));
     }
+}
+
+/// Extracts up to the top 3 genres/tags from a ReleaseGroup and/or Release, sorted by popularity.
+#[must_use]
+pub fn extract_top_genres(
+    release_group: Option<&ReleaseGroup>,
+    release_genres: Option<&[Genre]>,
+    release_tags: Option<&[Tag]>,
+) -> Vec<String> {
+    let mut weighted: Vec<(String, u32)> = Vec::new();
+    if let Some(rg) = release_group {
+        push_genres_and_tags(&mut weighted, rg.genres.as_deref(), rg.tags.as_deref());
+    }
+    push_genres_and_tags(&mut weighted, release_genres, release_tags);
 
     weighted.sort_by_key(|a| std::cmp::Reverse(a.1));
 
@@ -121,36 +171,75 @@ pub fn extract_top_genres(release_group: Option<&ReleaseGroup>) -> Vec<String> {
         .collect()
 }
 
-fn is_retryable_error(err: &ApiEndpointError) -> bool {
-    matches!(err, ApiEndpointError::ApiRequestError { .. })
-}
-
-fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<Discid>> {
+fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>> {
     let client = MusicBrainzClient::new(USER_AGENT);
+    let uri = client
+        .endpoints()
+        .endpoint_builder()
+        .add_path_fragment("ws/2/discid")
+        .add_path_fragment(disc_id)
+        .query()
+        .add_parameter("fmt", "json")
+        .add_parameter("inc", "recordings+artist-credits+release-groups+genres+tags")
+        .to_uri()
+        .map_err(|e| anyhow!("Invalid MusicBrainz URI: {e}"))?;
 
     for attempt in 1..=MAX_ATTEMPTS {
-        let res = Discid::fetch()
-            .id(disc_id)
-            .with_recordings()
-            .with_artist_credits()
-            .with_release_groups()
-            .with_genres()
-            .with_tags()
-            .execute_with_client(&client);
+        let mut request = ApiRequest::builder()
+            .uri(uri.clone())
+            .verb(HTTPVerb::Get)
+            .parser(MusicBrainzParser::<DiscidLookupResponse>::default())
+            .build();
 
-        match res {
+        let response = match request.send(&client.api_client) {
+            Ok(resp) => resp,
+            Err(e) if attempt < MAX_ATTEMPTS => {
+                let delay = RETRY_BASE_DELAY * attempt as u32;
+                let _ = e;
+                thread::sleep(delay);
+                continue;
+            }
+            Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
+        };
+
+        match response.parse() {
             Ok(data) => return Ok(Some(data)),
             Err(e) if e.as_musicbrainz_error().is_some_and(|mb| mb.is_not_found()) => {
                 return Ok(None);
-            }
-            Err(e) if is_retryable_error(&e) && attempt < MAX_ATTEMPTS => {
-                let delay = RETRY_BASE_DELAY * attempt as u32;
-                thread::sleep(delay);
             }
             Err(e) => return Err(anyhow!("MusicBrainz lookup failed: {e}")),
         }
     }
     unreachable!()
+}
+
+pub(crate) fn parse_cdstub(stub: CdStubResponse) -> AlbumMetadata {
+    let title = if stub.title.trim().is_empty() {
+        UNKNOWN_TITLE.to_string()
+    } else {
+        stub.title
+    };
+    let artist = if stub.artist.trim().is_empty() {
+        UNKNOWN_ARTIST.to_string()
+    } else {
+        stub.artist
+    };
+
+    let mut tracks = Vec::with_capacity(stub.tracks.len());
+    let mut track_artists = Vec::with_capacity(stub.tracks.len());
+    for t in stub.tracks {
+        tracks.push((t.title, String::new()));
+        track_artists.push(t.artist.filter(|a| !a.trim().is_empty()));
+    }
+
+    AlbumMetadata {
+        title,
+        artist,
+        barcode: stub.barcode.unwrap_or_default(),
+        tracks,
+        track_artists,
+        ..Default::default()
+    }
 }
 
 pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<AlbumMetadata> {
@@ -197,6 +286,12 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
             .map(|rg| rg.id.clone())
             .unwrap_or_default();
 
+        let genre = extract_top_genres(
+            release.release_group.as_ref(),
+            release.genres.as_deref(),
+            release.tags.as_deref(),
+        );
+
         albums.push(AlbumMetadata {
             title: release.title,
             artist,
@@ -211,7 +306,7 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
                 .unwrap_or_default()
                 .to_string(),
             country: release.country.unwrap_or_default(),
-            genre: extract_top_genres(release.release_group.as_ref()),
+            genre,
             disc_number,
             disc_count,
             tracks,
@@ -229,12 +324,22 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
     albums
 }
 
-pub fn fetch_album_metadata(disc_id: &str) -> Result<Vec<AlbumMetadata>> {
-    let Some(discid_data) = fetch_discid_with_retry(disc_id)? else {
-        return Ok(Vec::new());
+pub fn fetch_album_metadata(disc_id: &str) -> Result<LookupResult> {
+    let Some(response) = fetch_discid_with_retry(disc_id)? else {
+        return Ok(LookupResult::NotFound);
     };
 
-    Ok(parse_releases(disc_id, discid_data.releases.unwrap_or_default()))
+    match response {
+        DiscidLookupResponse::Discid(discid_data) => {
+            let albums = parse_releases(disc_id, discid_data.releases.unwrap_or_default());
+            if albums.is_empty() {
+                Ok(LookupResult::NotFound)
+            } else {
+                Ok(LookupResult::Releases(albums))
+            }
+        }
+        DiscidLookupResponse::CdStub(stub) => Ok(LookupResult::CdStub(parse_cdstub(stub))),
+    }
 }
 
 #[cfg(test)]
@@ -497,7 +602,7 @@ mod tests {
 
     #[test]
     fn extract_top_genres_none_returns_empty() {
-        assert!(extract_top_genres(None).is_empty());
+        assert!(extract_top_genres(None, None, None).is_empty());
     }
 
     #[test]
@@ -513,7 +618,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(extract_top_genres(Some(&rg)), vec!["rock", "indie"]);
+        assert_eq!(
+            extract_top_genres(Some(&rg), None, None),
+            vec!["rock", "indie"]
+        );
     }
 
     #[test]
@@ -533,8 +641,54 @@ mod tests {
         };
 
         assert_eq!(
-            extract_top_genres(Some(&rg)),
+            extract_top_genres(Some(&rg), None, None),
             vec!["Electronic", "Rock", "Ambient"]
+        );
+    }
+
+    #[test]
+    fn extract_top_genres_includes_release_level_genres_and_tags() {
+        let release_genres = vec![make_genre("Synthwave", Some(12))];
+        let release_tags = vec![make_tag("retro", Some(7)), make_tag("bad", Some(-2))];
+
+        assert_eq!(
+            extract_top_genres(None, Some(&release_genres), Some(&release_tags)),
+            vec!["Synthwave", "retro"]
+        );
+    }
+
+    #[test]
+    fn parse_cdstub_produces_album_metadata_with_tracks_and_artists() {
+        let stub = CdStubResponse {
+            title: "Indie Demo".to_string(),
+            artist: "Local Band".to_string(),
+            barcode: Some("012345678905".to_string()),
+            tracks: vec![
+                CdStubTrack {
+                    title: "Intro".to_string(),
+                    artist: None,
+                },
+                CdStubTrack {
+                    title: "Guest Song".to_string(),
+                    artist: Some("Guest Artist".to_string()),
+                },
+            ],
+        };
+
+        let album = parse_cdstub(stub);
+        assert_eq!(album.title, "Indie Demo");
+        assert_eq!(album.artist, "Local Band");
+        assert_eq!(album.barcode, "012345678905");
+        assert_eq!(
+            album.tracks,
+            vec![
+                ("Intro".to_string(), String::new()),
+                ("Guest Song".to_string(), String::new()),
+            ]
+        );
+        assert_eq!(
+            album.track_artists,
+            vec![None, Some("Guest Artist".to_string())]
         );
     }
 }
