@@ -37,6 +37,7 @@ pub fn build_comments(
         let _ = comments.insert("TOTALDISCS", &album.disc_count.to_string());
     }
 
+    try_insert!("ALBUMARTIST", &meta.album_artist);
     try_insert!("DATE", &meta.date);
     try_insert!("RELEASESTATUS", &meta.release_status);
     try_insert!("MUSICBRAINZ_ALBUMID", &meta.album_id);

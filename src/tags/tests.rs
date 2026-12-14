@@ -31,6 +31,7 @@ fn sample_album() -> AlbumMetadata {
         disc_number: 1,
         disc_count: 2,
         tracks: vec![],
+        track_artists: vec![],
         date: String::new(),
         release_status: String::new(),
     }
@@ -48,7 +49,10 @@ fn comments_includes_required_fields() {
 
 #[test]
 fn comments_includes_optional_fields() {
-    let comments = build_comments(&sample_album(), &sample_meta(), 10);
+    let mut meta = sample_meta();
+    meta.album_artist = "Various Artists".into();
+    let comments = build_comments(&sample_album(), &meta, 10);
+    assert_eq!(comments.get("ALBUMARTIST").unwrap(), "Various Artists");
     assert!(comments.get("DATE").is_some());
     assert!(comments.get("MUSICBRAINZ_ALBUMID").is_some());
     assert!(comments.get("DISCNUMBER").is_some());
@@ -112,6 +116,7 @@ fn empty_metadata_has_no_optional_fields() {
         disc_number: 1,
         disc_count: 1,
         tracks: vec![],
+        track_artists: vec![],
         date: String::new(),
         release_status: String::new(),
     };
@@ -126,6 +131,7 @@ fn empty_metadata_has_no_optional_fields() {
     assert!(comments.get("TRACKTOTAL").is_some());
 
     let optional_keys = [
+        "ALBUMARTIST",
         "DATE",
         "RELEASESTATUS",
         "MUSICBRAINZ_ALBUMID",

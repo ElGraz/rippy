@@ -139,7 +139,7 @@ fn hash_input_format_with_single_track() {
 #[test]
 fn compute_from_offsets_matches_manual_hash() {
     let track_lbas = [0, 500, 1000];
-    let disc_id = super::compute_from_offsets(1, 3, 1500, &track_lbas).unwrap();
+    let disc_id = super::compute_from_offsets(1, 3, 1500, &track_lbas, false).unwrap();
 
     let mut offsets = vec![1651i32, 150, 650, 1150];
     offsets.extend((4..=99).map(|_| 0i32));
@@ -153,14 +153,23 @@ fn compute_from_offsets_matches_manual_hash() {
 
 #[test]
 fn compute_from_offsets_rejects_invalid_track_bounds() {
-    assert!(super::compute_from_offsets(0, 1, 1000, &[0, 500]).is_err());
-    assert!(super::compute_from_offsets(2, 1, 1000, &[]).is_err());
-    assert!(super::compute_from_offsets(1, 100, 1000, &[0; 100]).is_err());
-    assert!(super::compute_from_offsets(1, 3, 1000, &[0, 500]).is_err());
+    assert!(super::compute_from_offsets(0, 1, 1000, &[0, 500], false).is_err());
+    assert!(super::compute_from_offsets(2, 1, 1000, &[], false).is_err());
+    assert!(super::compute_from_offsets(1, 100, 1000, &[0; 100], false).is_err());
+    assert!(super::compute_from_offsets(1, 3, 1000, &[0, 500], false).is_err());
 }
 
 #[test]
 fn compute_from_offsets_rejects_lba_overflow() {
-    assert!(super::compute_from_offsets(1, 1, i32::MAX, &[0]).is_err());
-    assert!(super::compute_from_offsets(1, 1, 1000, &[i32::MAX]).is_err());
+    assert!(super::compute_from_offsets(1, 1, i32::MAX, &[0], false).is_err());
+    assert!(super::compute_from_offsets(1, 1, 1000, &[i32::MAX], false).is_err());
+}
+
+#[test]
+fn lead_out_offset_adjusts_for_multisession_data_track() {
+    assert_eq!(super::lead_out_offset(20_000, false).unwrap(), 20_151);
+    assert_eq!(
+        super::lead_out_offset(20_000, true).unwrap(),
+        20_151 - 11_400
+    );
 }

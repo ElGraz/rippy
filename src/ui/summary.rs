@@ -1,69 +1,82 @@
 use crate::models::AlbumMetadata;
 use owo_colors::OwoColorize;
+use std::io::{self, Write};
 
 pub fn print_disc_summary(summary: &AlbumMetadata, total_tracks: u32, disc_id: &str) {
+    let _ = write_disc_summary(&mut io::stdout(), summary, total_tracks, disc_id);
+}
+
+pub(crate) fn write_disc_summary<W: Write>(
+    w: &mut W,
+    summary: &AlbumMetadata,
+    total_tracks: u32,
+    disc_id: &str,
+) -> io::Result<()> {
     let width = 54usize;
     let bar = "─".repeat(width);
 
     // Top border
-    println!("\n  ┌{}┐", bar.cyan().bold());
+    writeln!(w, "\n  ┌{}┐", bar.cyan().bold())?;
 
     // Disc ID Row
-    println!("  {}  {}   {}", "│".cyan().bold(), "ID".dimmed(), disc_id);
+    writeln!(w, "  {}  {}   {}", "│".cyan().bold(), "ID".dimmed(), disc_id)?;
 
     // Optional Disc Count Row
     if summary.disc_count > 1 {
-        println!(
+        writeln!(
+            w,
             "  {}  {} {} of {}",
             "│".cyan().bold(),
             "Disc:".dimmed(),
             summary.disc_number,
             summary.disc_count
-        );
+        )?;
     }
 
     if summary.tracks.is_empty() {
         // Warning Row
-        println!(
+        writeln!(
+            w,
             "  {}  {}",
             "│".cyan().bold(),
             "No MusicBrainz match — unknown disc".yellow().bold()
-        );
+        )?;
 
-        print_row("Tracks", &summary.tracks.len().to_string());
+        write_row(w, "Tracks", &total_tracks.to_string())?;
 
         // Dummy Track List
         for i in 1..=total_tracks {
-            println!("  {}  {:>2}. Track {}", "│".cyan().bold(), i.dimmed(), i);
+            writeln!(w, "  {}  {:>2}. Track {}", "│".cyan().bold(), i.dimmed(), i)?;
         }
     } else {
         // Metadata Rows
-        print_row("Album", &summary.title);
-        print_row("Artist", &summary.artist);
-        print_row("Tracks", &summary.tracks.len().to_string());
+        write_row(w, "Album", &summary.title)?;
+        write_row(w, "Artist", &summary.artist)?;
+        write_row(w, "Tracks", &summary.tracks.len().to_string())?;
 
-        print_divider(width);
+        write_divider(w, width)?;
 
         // Populated Track List
         for (i, (title, _)) in summary.tracks.iter().enumerate() {
-            println!(
+            writeln!(
+                w,
                 "  {}  {:>2}. {}",
                 "│".cyan().bold(),
                 (i + 1).dimmed(),
                 title
-            );
+            )?;
         }
     }
 
     // Bottom border
-    println!("  └{}┘", bar.cyan().bold());
+    writeln!(w, "  └{}┘", bar.cyan().bold())
 }
 
-fn print_row(label: &str, value: &str) {
-    println!("  {}  {:<6} {}", "│".cyan().bold(), label.dimmed(), value);
+fn write_row<W: Write>(w: &mut W, label: &str, value: &str) -> io::Result<()> {
+    writeln!(w, "  {}  {:<6} {}", "│".cyan().bold(), label.dimmed(), value)
 }
 
-fn print_divider(width: usize) {
+fn write_divider<W: Write>(w: &mut W, width: usize) -> io::Result<()> {
     let divider = "─".repeat(width);
-    println!("  ├{}┤", divider.cyan().bold());
+    writeln!(w, "  ├{}┤", divider.cyan().bold())
 }

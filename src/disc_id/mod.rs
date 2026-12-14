@@ -11,6 +11,27 @@ use crate::cdio::CdDevice;
 const PREGAP_OFFSET: i32 = 150;
 const MAX_AUDIO_TRACKS: u32 = 99;
 
+/// On multisession / Enhanced CDs (CD-Extra), the MusicBrainz Disc ID spec
+/// subtracts 11,400 sectors (lead-out + lead-in + pregap between sessions)
+/// from the lead-out position of the last audio track.
+const MULTISESSION_OFFSET: i32 = 11_400;
+
+pub(crate) fn lead_out_offset(
+    last_audio_last_sector: i32,
+    has_trailing_data: bool,
+) -> Result<i32> {
+    let base = last_audio_last_sector
+        .checked_add(1)
+        .and_then(|v| v.checked_add(PREGAP_OFFSET))
+        .ok_or_else(|| anyhow!("Lead-out LBA overflow: {}", last_audio_last_sector))?;
+    if has_trailing_data {
+        base.checked_sub(MULTISESSION_OFFSET)
+            .ok_or_else(|| anyhow!("Multisession lead-out LBA underflow: {}", base))
+    } else {
+        Ok(base)
+    }
+}
+
 /// Compute a MusicBrainz Disc ID from raw TOC offsets.
 ///
 /// `track_lbas` must contain one starting LBA per track from `first_track..=last_track`.
@@ -19,6 +40,7 @@ pub(crate) fn compute_from_offsets(
     last_track: u32,
     lead_out_lba: i32,
     track_lbas: &[i32],
+    has_trailing_data: bool,
 ) -> Result<String> {
     if first_track == 0 || last_track < first_track || last_track > MAX_AUDIO_TRACKS {
         return Err(anyhow!(
@@ -41,10 +63,7 @@ pub(crate) fn compute_from_offsets(
     // Build per-track sector offsets (as expected by the MusicBrainz spec).
     // offsets[0] = lead-out position; offsets[1..=99] = per-track (unused slots stay 0).
     let mut offsets = [0i32; 100];
-    offsets[0] = lead_out_lba
-        .checked_add(1)
-        .and_then(|v| v.checked_add(PREGAP_OFFSET))
-        .ok_or_else(|| anyhow!("Lead-out LBA overflow: {}", lead_out_lba))?;
+    offsets[0] = lead_out_offset(lead_out_lba, has_trailing_data)?;
 
     for (i, &lba) in track_lbas.iter().enumerate() {
         let track_num = first_track as usize + i;
@@ -69,7 +88,12 @@ pub(crate) fn compute_from_offsets(
 
 /// Compute a MusicBrainz Disc ID from the CD's TOC data.
 #[must_use]
-pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Result<String> {
+pub fn compute(
+    device: &mut CdDevice,
+    first_track: u32,
+    total_tracks: u32,
+    has_trailing_data: bool,
+) -> Result<String> {
     if total_tracks == 0 {
         return Err(anyhow!("Cannot compute Disc ID for a disc with 0 tracks."));
     }
@@ -91,7 +115,13 @@ pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Re
         track_lbas.push(device.track_first_sector(t as u8)?);
     }
 
-    compute_from_offsets(first_track, last_track, lead_out_lba, &track_lbas)
+    compute_from_offsets(
+        first_track,
+        last_track,
+        lead_out_lba,
+        &track_lbas,
+        has_trailing_data,
+    )
 }
 
 #[cfg(test)]

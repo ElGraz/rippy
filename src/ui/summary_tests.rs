@@ -1,12 +1,16 @@
-use super::summary::print_disc_summary;
+use super::summary::{print_disc_summary, write_disc_summary};
 use crate::models::AlbumMetadata;
 
 #[test]
 fn print_disc_summary_unknown_does_not_panic() {
     let summary = AlbumMetadata::default();
-    let _ = std::panic::catch_unwind(|| {
-        print_disc_summary(&summary, 1, "test-id");
-    });
+    let mut buf = Vec::new();
+    write_disc_summary(&mut buf, &summary, 5, "test-id").unwrap();
+    let output = String::from_utf8(buf).unwrap();
+    assert!(
+        output.contains("5") && output.contains("Track 5"),
+        "expected unknown disc summary to display total_tracks=5, got:\n{output}"
+    );
 }
 
 #[test]
@@ -27,10 +31,9 @@ fn print_disc_summary_known_does_not_panic() {
             ("Track 1".into(), "id-1".into()),
             ("Track 2".into(), "id-2".into()),
         ],
+        track_artists: vec![],
         date: String::new(),
         release_status: String::new(),
     };
-    let _ = std::panic::catch_unwind(|| {
-        print_disc_summary(&summary, 2, "test-id");
-    });
+    print_disc_summary(&summary, 2, "test-id");
 }

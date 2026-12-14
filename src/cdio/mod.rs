@@ -1,8 +1,9 @@
 use anyhow::{Result, anyhow};
 use libcdio_sys::{
-    cdio_cddap_close, cdio_cddap_find_a_cdrom, cdio_cddap_open, cdio_cddap_track_firstsector,
-    cdio_cddap_track_lastsector, cdio_cddap_tracks, cdio_paranoia_free, cdio_paranoia_init,
-    cdio_paranoia_modeset, cdrom_drive_t, cdrom_paranoia_t, track_t,
+    cdio_cddap_close, cdio_cddap_find_a_cdrom, cdio_cddap_open, cdio_cddap_track_audiop,
+    cdio_cddap_track_firstsector, cdio_cddap_track_lastsector, cdio_cddap_tracks,
+    cdio_paranoia_free, cdio_paranoia_init, cdio_paranoia_modeset, cdrom_drive_t,
+    cdrom_paranoia_t, track_t,
 };
 
 /// Represents a CD drive handle without opening it.
@@ -111,6 +112,47 @@ impl CdDevice {
             ));
         }
         Ok(total as u32)
+    }
+
+    /// Returns whether the given 1-based track contains audio data.
+    #[must_use]
+    pub fn is_audio_track(&mut self, track: track_t) -> Result<bool> {
+        self.ensure_open()?;
+        let res = unsafe { cdio_cddap_track_audiop(self.drive, track) };
+        if res < 0 {
+            return Err(anyhow!("Could not inspect track type for track {}.", track));
+        }
+        Ok(res != 0)
+    }
+
+    /// Returns `(first_audio_track, audio_track_count, has_trailing_data_track)`.
+    /// Excludes trailing data tracks (e.g. Enhanced CD / CD-Extra session 2).
+    #[must_use]
+    pub fn audio_track_info(&mut self) -> Result<(u32, u32, bool)> {
+        let total = self.track_count()?;
+        let mut last_audio = total;
+        let mut has_trailing_data = false;
+
+        while last_audio > 0 && !self.is_audio_track(last_audio as track_t)? {
+            has_trailing_data = true;
+            last_audio -= 1;
+        }
+
+        if last_audio == 0 {
+            return Err(anyhow!("No audio tracks found on disc."));
+        }
+
+        let mut first_audio = 1u32;
+        while first_audio <= last_audio && !self.is_audio_track(first_audio as track_t)? {
+            first_audio += 1;
+        }
+
+        if first_audio > last_audio {
+            return Err(anyhow!("No audio tracks found on disc."));
+        }
+
+        let count = last_audio - first_audio + 1;
+        Ok((first_audio, count, has_trailing_data))
     }
 
     /// Wrapper around a CDIO LBA call that returns an error for negative results.
