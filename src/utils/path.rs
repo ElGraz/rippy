@@ -4,32 +4,15 @@
 const MAX_COMPONENT_BYTES: usize = 200;
 
 fn is_windows_reserved(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    let b = name.split('.').next().unwrap_or(name).as_bytes();
+    match b.len() {
+        3 => [b"CON", b"PRN", b"AUX", b"NUL"]
+            .iter()
+            .any(|r| b.eq_ignore_ascii_case(*r)),
+        4 => (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT"))
+            && matches!(b[3], b'1'..=b'9'),
+        _ => false,
+    }
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
