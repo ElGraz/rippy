@@ -353,11 +353,11 @@ mod tests {
     #[test]
     fn progress_bar_thread_starts_updates_pauses_and_finishes_cleanly() {
         fn lookup(code: u8) -> &'static str {
-            if code == 1 { "🔧" } else { "✅" }
+            if code == 1 { "🔧" } else { "💿" }
         }
         let bar = ProgressBar::start(0, 100, lookup);
         let shared = bar.shared();
-        assert_eq!(shared.active_glyph(lookup), "✅");
+        assert_eq!(shared.active_glyph(lookup), "💿");
         shared.set_glyph_code(1);
         assert_eq!(shared.active_glyph(lookup), "🔧");
         bar.set_sector(50);

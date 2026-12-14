@@ -65,7 +65,7 @@ impl ParanoiaStatus {
         // All glyphs are single-codepoint Emoji_Presentation=Yes symbols (2 cells wide)
         // so the progress bar never shifts horizontally as status changes.
         match self {
-            Read | Verify => "✅",
+            Read | Verify => "💿",
             FixupEdge | FixupAtom => "🔧", // jitter corrected
             Scratch => "💥",
             Repair => "🩹",
@@ -558,11 +558,11 @@ mod tests {
 
     #[test]
     fn glyph_for_code_maps_codes_and_uses_read_default() {
-        assert_eq!(glyph_for_code(0), "✅");
+        assert_eq!(glyph_for_code(0), "💿");
         assert_eq!(glyph_for_code(3), "🔧"); // raw 2 = FixupEdge
         assert_eq!(glyph_for_code(5), "💥"); // raw 4 = Scratch
         assert_eq!(glyph_for_code(13), "❌"); // raw 12 = ReadErr
-        assert_eq!(glyph_for_code(255), "✅");
+        assert_eq!(glyph_for_code(255), "💿");
 
         // All glyphs are single-codepoint Emoji_Presentation=Yes (no U+FE0F) for uniform 2-cell width.
         for raw in 0..=12 {
