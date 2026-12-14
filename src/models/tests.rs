@@ -33,7 +33,6 @@ fn track_metadata_no_disc_number() {
         artist: "Solo Artist".to_string(),
         album_artist: "Solo Artist".to_string(),
         album: "Solo Album".to_string(),
-        disc_number: None,
         date: "2024-01-01".to_string(),
         release_status: "official".to_string(),
         ..Default::default()
@@ -193,18 +192,7 @@ fn from_album_propagates_and_overrides_rich_metadata() {
         title: "Greatest Hits".into(),
         artist: "The Band".into(),
         album_artist_sort: "Band, The".into(),
-        disc_id: "DISC_ID_XYZ".into(),
         album_artist_ids: vec!["aa-1".into()],
-        disc_subtitle: "Bonus Live Disc".into(),
-        original_date: "1991-05-10".into(),
-        original_year: "1991".into(),
-        release_types: vec!["album".into(), "compilation".into()],
-        is_compilation: true,
-        labels: vec!["Sub Pop".into()],
-        catalog_numbers: vec!["SP 100".into()],
-        asin: "B000002UB3".into(),
-        script: "Latn".into(),
-        language: "eng".into(),
         tracks: vec![
             ("Track A".into(), "rec-a".into()),
             ("Track B".into(), "rec-b".into()),
@@ -217,22 +205,9 @@ fn from_album_propagates_and_overrides_rich_metadata() {
     };
 
     let t1 = TrackMetadata::from_album(1, 1, &album);
-    assert_eq!(t1.disc_id, "DISC_ID_XYZ");
     assert_eq!(t1.artist_sort, "Star, Guest");
-    assert_eq!(t1.album_artist_sort, "Band, The");
     assert_eq!(t1.artist_ids, vec!["guest-1", "guest-2"]);
-    assert_eq!(t1.album_artist_ids, vec!["aa-1"]);
     assert_eq!(t1.release_track_id, "rel-trk-a");
-    assert_eq!(t1.disc_subtitle, "Bonus Live Disc");
-    assert_eq!(t1.original_date, "1991-05-10");
-    assert_eq!(t1.original_year, "1991");
-    assert_eq!(t1.release_types, vec!["album", "compilation"]);
-    assert!(t1.is_compilation);
-    assert_eq!(t1.labels, vec!["Sub Pop"]);
-    assert_eq!(t1.catalog_numbers, vec!["SP 100"]);
-    assert_eq!(t1.asin, "B000002UB3");
-    assert_eq!(t1.script, "Latn");
-    assert_eq!(t1.language, "eng");
 
     let t2 = TrackMetadata::from_album(2, 1, &album);
     assert_eq!(t2.artist_sort, "Band, The");

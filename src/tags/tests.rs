@@ -15,7 +15,6 @@ fn sample_meta() -> TrackMetadata {
         packaging: "Jewel Case".into(),
         country: "US".into(),
         genre: vec!["Rock".to_string()],
-        disc_number: Some(1),
         date: "2024-01-01".into(),
         release_status: "official".into(),
         ..Default::default()
@@ -68,25 +67,26 @@ fn comments_includes_optional_fields_with_exact_values() {
 
 #[test]
 fn comments_includes_rich_musicbrainz_and_compilation_tags() {
-    let mut meta = sample_meta();
-    meta.disc_id = "DISC_ID_123".into();
-    meta.artist_sort = "Artist, Test".into();
-    meta.album_artist_sort = "Artist, Album".into();
-    meta.artist_ids = vec!["art-1".into(), "art-2".into()];
-    meta.album_artist_ids = vec!["alb-art-1".into()];
-    meta.release_track_id = "rel-trk-999".into();
-    meta.disc_subtitle = "Acoustic Sessions".into();
-    meta.original_date = "1994-09-20".into();
-    meta.original_year = "1994".into();
-    meta.release_types = vec!["album".into(), "compilation".into()];
-    meta.is_compilation = true;
-    meta.labels = vec!["Warp Records".into(), "Rough Trade".into()];
-    meta.catalog_numbers = vec!["WARPCD1".into(), "RT001".into()];
-    meta.asin = "B000002UB3".into();
-    meta.script = "Latn".into();
-    meta.language = "eng".into();
+    let mut album = sample_album();
+    album.disc_id = "DISC_ID_123".into();
+    album.album_artist_sort = "Artist, Album".into();
+    album.album_artist_ids = vec!["alb-art-1".into()];
+    album.disc_subtitle = "Acoustic Sessions".into();
+    album.original_date = "1994-09-20".into();
+    album.release_types = vec!["album".into(), "compilation".into()];
+    album.is_compilation = true;
+    album.labels = vec!["Warp Records".into(), "Rough Trade".into()];
+    album.catalog_numbers = vec!["WARPCD1".into(), "RT001".into()];
+    album.asin = "B000002UB3".into();
+    album.script = "Latn".into();
+    album.language = "eng".into();
 
-    let comments = build_comments(&sample_album(), &meta, 10);
+    let mut meta = sample_meta();
+    meta.artist_sort = "Artist, Test".into();
+    meta.artist_ids = vec!["art-1".into(), "art-2".into()];
+    meta.release_track_id = "rel-trk-999".into();
+
+    let comments = build_comments(&album, &meta, 10);
     assert_eq!(comments.get("MUSICBRAINZ_DISCID"), Some("DISC_ID_123"));
     assert_eq!(comments.get("ARTISTSORT"), Some("Artist, Test"));
     assert_eq!(comments.get("ALBUMARTISTSORT"), Some("Artist, Album"));
@@ -121,6 +121,16 @@ fn comments_includes_rich_musicbrainz_and_compilation_tags() {
     assert_eq!(comments.get("ASIN"), Some("B000002UB3"));
     assert_eq!(comments.get("SCRIPT"), Some("Latn"));
     assert_eq!(comments.get("LANGUAGE"), Some("eng"));
+}
+
+#[test]
+fn year_prefix_validates_four_digits() {
+    assert_eq!(year_prefix("1994-09-20"), "1994");
+    assert_eq!(year_prefix("2001"), "2001");
+    assert_eq!(year_prefix("  1985-03 "), "1985");
+    assert_eq!(year_prefix("94"), "");
+    assert_eq!(year_prefix("abcd-01-01"), "");
+    assert_eq!(year_prefix(""), "");
 }
 
 #[test]

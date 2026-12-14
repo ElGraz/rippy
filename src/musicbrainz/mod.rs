@@ -64,94 +64,67 @@ pub(crate) enum DiscidLookupResponse {
     CdStub(CdStubResponse),
 }
 
+fn join_artist_credits(
+    credits: Option<&[ArtistCredit]>,
+    pick: impl Fn(&ArtistCredit) -> &str,
+) -> Option<String> {
+    let mut out = String::new();
+    for credit in credits? {
+        out.push_str(pick(credit));
+        if let Some(join) = &credit.joinphrase {
+            out.push_str(join);
+        }
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Formats a list of MusicBrainz `ArtistCredit` entries using their `joinphrase` values.
 #[must_use]
 pub(crate) fn format_artist_credits(credits: Option<&[ArtistCredit]>) -> Option<String> {
-    let credits = credits?;
-    if credits.is_empty() {
-        return None;
-    }
-
-    let mut out = String::new();
-    for credit in credits {
-        out.push_str(&credit.name);
-        if let Some(joinphrase) = &credit.joinphrase {
-            out.push_str(joinphrase);
-        }
-    }
-
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    join_artist_credits(credits, |c| &c.name)
 }
 
-/// Formats a list of MusicBrainz `ArtistCredit` entries using each artist's `sort_name`
-/// (falling back to the credit name if `sort_name` is empty) and `joinphrase`.
+/// Formats `ArtistCredit` entries using each artist's `sort_name` (falling back to credit name).
 #[must_use]
 pub(crate) fn format_artist_sort_names(credits: Option<&[ArtistCredit]>) -> Option<String> {
-    let credits = credits?;
-    if credits.is_empty() {
-        return None;
-    }
-
-    let mut out = String::new();
-    for credit in credits {
-        let name = if credit.artist.sort_name.trim().is_empty() {
-            &credit.name
+    join_artist_credits(credits, |c| {
+        if c.artist.sort_name.trim().is_empty() {
+            &c.name
         } else {
-            &credit.artist.sort_name
-        };
-        out.push_str(name);
-        if let Some(joinphrase) = &credit.joinphrase {
-            out.push_str(joinphrase);
+            &c.artist.sort_name
         }
-    }
-
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    })
 }
 
 /// Extracts unique, non-empty MusicBrainz artist MBIDs from an `ArtistCredit` slice in order.
 #[must_use]
 pub(crate) fn extract_artist_ids(credits: Option<&[ArtistCredit]>) -> Vec<String> {
-    let Some(credits) = credits else {
-        return Vec::new();
-    };
-
     let mut seen = HashSet::new();
     credits
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|c| c.artist.id.trim())
         .filter(|id| !id.is_empty() && seen.insert(*id))
         .map(str::to_string)
         .collect()
 }
 
-/// Converts a `ReleaseGroupPrimaryType` into its standard lowercase Picard `RELEASETYPE` value.
+/// Extracts standard lowercase Picard `RELEASETYPE` values (primary + secondary) from a `ReleaseGroup`.
 #[must_use]
-pub(crate) fn format_primary_type(primary: &ReleaseGroupPrimaryType) -> Option<&'static str> {
-    match primary {
+pub(crate) fn extract_release_types(release_group: Option<&ReleaseGroup>) -> Vec<String> {
+    let Some(rg) = release_group else {
+        return Vec::new();
+    };
+    let primary = rg.primary_type.as_ref().and_then(|p| match p {
         ReleaseGroupPrimaryType::Album => Some("album"),
         ReleaseGroupPrimaryType::Single => Some("single"),
         ReleaseGroupPrimaryType::Ep => Some("ep"),
         ReleaseGroupPrimaryType::Broadcast => Some("broadcast"),
         ReleaseGroupPrimaryType::Other => Some("other"),
-        ReleaseGroupPrimaryType::UnrecognizedReleaseGroupPrimaryType => None,
         _ => None,
-    }
-}
-
-/// Converts a `ReleaseGroupSecondaryType` into its standard lowercase Picard `RELEASETYPE` value.
-#[must_use]
-pub(crate) fn format_secondary_type(secondary: &ReleaseGroupSecondaryType) -> Option<&'static str> {
-    match secondary {
+    });
+    let secondaries = rg.secondary_types.iter().filter_map(|s| match s {
         ReleaseGroupSecondaryType::AudioDrama => Some("audio drama"),
         ReleaseGroupSecondaryType::Audiobook => Some("audiobook"),
         ReleaseGroupSecondaryType::Compilation => Some("compilation"),
@@ -163,43 +136,23 @@ pub(crate) fn format_secondary_type(secondary: &ReleaseGroupSecondaryType) -> Op
         ReleaseGroupSecondaryType::Remix => Some("remix"),
         ReleaseGroupSecondaryType::Soundtrack => Some("soundtrack"),
         ReleaseGroupSecondaryType::Spokenword => Some("spokenword"),
-        ReleaseGroupSecondaryType::UnrecognizedReleaseGroupSecondaryType => None,
         _ => None,
-    }
-}
-
-/// Extracts all standard lowercase `RELEASETYPE` values (primary + secondary) from a `ReleaseGroup`.
-#[must_use]
-pub(crate) fn extract_release_types(release_group: Option<&ReleaseGroup>) -> Vec<String> {
-    let Some(rg) = release_group else {
-        return Vec::new();
-    };
+    });
 
     let mut seen = HashSet::new();
-    let mut types = Vec::new();
-    if let Some(primary) = rg.primary_type.as_ref().and_then(format_primary_type)
-        && seen.insert(primary)
-    {
-        types.push(primary.to_string());
-    }
-    for secondary in &rg.secondary_types {
-        if let Some(val) = format_secondary_type(secondary)
-            && seen.insert(val)
-        {
-            types.push(val.to_string());
-        }
-    }
-    types
+    primary
+        .into_iter()
+        .chain(secondaries)
+        .filter(|t| seen.insert(*t))
+        .map(str::to_string)
+        .collect()
 }
 
-/// Extracts the 4-digit year prefix from an ISO-like date string (e.g. `"1994-09-20"` -> `"1994"`).
-#[must_use]
-pub(crate) fn extract_year_prefix(date: &str) -> String {
-    let trimmed = date.trim();
-    if trimmed.len() >= 4 && trimmed.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
-        trimmed[..4].to_string()
-    } else {
-        String::new()
+fn push_unique(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: Option<&str>) {
+    if let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty())
+        && seen.insert(val.to_lowercase())
+    {
+        out.push(val.to_string());
     }
 }
 
@@ -208,30 +161,12 @@ pub(crate) fn extract_year_prefix(date: &str) -> String {
 pub(crate) fn extract_labels_and_catalogs(
     label_info: Option<&[LabelInfo]>,
 ) -> (Vec<String>, Vec<String>) {
-    let Some(entries) = label_info else {
-        return (Vec::new(), Vec::new());
-    };
-
-    let mut seen_labels = HashSet::new();
-    let mut seen_catalogs = HashSet::new();
-    let mut labels = Vec::new();
-    let mut catalogs = Vec::new();
-
-    for entry in entries {
-        if let Some(label) = &entry.label {
-            let name = label.name.trim();
-            if !name.is_empty() && seen_labels.insert(name.to_lowercase()) {
-                labels.push(name.to_string());
-            }
-        }
-        if let Some(cat) = &entry.catalog_number {
-            let cat = cat.trim();
-            if !cat.is_empty() && seen_catalogs.insert(cat.to_lowercase()) {
-                catalogs.push(cat.to_string());
-            }
-        }
+    let (mut labels, mut catalogs) = (Vec::new(), Vec::new());
+    let (mut seen_l, mut seen_c) = (HashSet::new(), HashSet::new());
+    for entry in label_info.into_iter().flatten() {
+        push_unique(&mut labels, &mut seen_l, entry.label.as_ref().map(|l| l.name.as_str()));
+        push_unique(&mut catalogs, &mut seen_c, entry.catalog_number.as_deref());
     }
-
     (labels, catalogs)
 }
 
@@ -457,48 +392,32 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
             track_artist_ids.push(artist_ids);
         }
 
-        let artist = format_artist_credits(release.artist_credit.as_deref())
-            .unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
-        let album_artist_sort =
-            format_artist_sort_names(release.artist_credit.as_deref()).unwrap_or_default();
-        let album_artist_ids = extract_artist_ids(release.artist_credit.as_deref());
+        let credits = release.artist_credit.as_deref();
+        let artist = format_artist_credits(credits).unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
+        let album_artist_sort = format_artist_sort_names(credits).unwrap_or_default();
+        let album_artist_ids = extract_artist_ids(credits);
 
-        let release_group_id = release
-            .release_group
-            .as_ref()
-            .map(|rg| rg.id.clone())
-            .unwrap_or_default();
-        let original_date = release
-            .release_group
-            .as_ref()
-            .and_then(|rg| rg.first_release_date.as_ref())
+        let rg = release.release_group.as_ref();
+        let release_group_id = rg.map(|g| g.id.clone()).unwrap_or_default();
+        let original_date = rg
+            .and_then(|g| g.first_release_date.as_ref())
             .map(|d| d.0.clone())
             .unwrap_or_default();
-        let original_year = extract_year_prefix(&original_date);
-        let release_types = extract_release_types(release.release_group.as_ref());
+        let release_types = extract_release_types(rg);
         let is_compilation = release_types.iter().any(|t| t == "compilation")
             || artist.eq_ignore_ascii_case("Various Artists");
 
         let (labels, catalog_numbers) = extract_labels_and_catalogs(release.label_info.as_deref());
 
-        let script = release
-            .text_representation
-            .as_ref()
-            .and_then(|tr| tr.script.as_ref())
-            .map(|s| s.code().to_string())
-            .unwrap_or_default();
-        let language = release
-            .text_representation
-            .as_ref()
-            .and_then(|tr| tr.language.as_ref())
-            .map(|l| l.code().to_string())
-            .unwrap_or_default();
+        let tr = release.text_representation.as_ref();
+        let script = tr
+            .and_then(|t| t.script.as_ref())
+            .map_or_else(String::new, |s| s.code().into());
+        let language = tr
+            .and_then(|t| t.language.as_ref())
+            .map_or_else(String::new, |l| l.code().into());
 
-        let genre = extract_top_genres(
-            release.release_group.as_ref(),
-            release.genres.as_deref(),
-            release.tags.as_deref(),
-        );
+        let genre = extract_top_genres(rg, release.genres.as_deref(), release.tags.as_deref());
 
         albums.push(AlbumMetadata {
             title: release.title,
@@ -528,7 +447,6 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
             track_artist_ids,
             date: release.date.map(|d| d.0).unwrap_or_default(),
             original_date,
-            original_year,
             release_status: release
                 .status
                 .as_ref()
@@ -1089,16 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_year_prefix_validates_four_digits() {
-        assert_eq!(extract_year_prefix("1994-09-20"), "1994");
-        assert_eq!(extract_year_prefix("2001"), "2001");
-        assert_eq!(extract_year_prefix("  1985-03 "), "1985");
-        assert_eq!(extract_year_prefix("94"), "");
-        assert_eq!(extract_year_prefix("abcd-01-01"), "");
-        assert_eq!(extract_year_prefix(""), "");
-    }
-
-    #[test]
     fn parse_releases_extracts_rich_metadata_from_json() {
         let json = r#"{
             "id": "RICH_DISC_ID",
@@ -1219,7 +1127,6 @@ mod tests {
         assert_eq!(album.disc_number, 2);
         assert_eq!(album.disc_subtitle, "Paris Concert");
         assert_eq!(album.original_date, "1993-10-05");
-        assert_eq!(album.original_year, "1993");
         assert_eq!(album.release_types, vec!["album", "compilation", "live"]);
         assert!(album.is_compilation);
         assert_eq!(album.labels, vec!["Fiction Records", "Polydor"]);
