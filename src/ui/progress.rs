@@ -21,9 +21,14 @@ pub fn print_track_header(
 
 const BAR_WIDTH: usize = 33;
 
-pub fn print_progress(current_sector: i32, start_sector: i32, total_sectors: u32, status: &str) {
+pub(crate) fn format_progress(
+    current_sector: i32,
+    start_sector: i32,
+    total_sectors: u32,
+    status: &str,
+) -> Option<String> {
     if total_sectors == 0 {
-        return;
+        return None;
     }
     let done = (i64::from(current_sector) - i64::from(start_sector) + 1)
         .clamp(0, i64::from(total_sectors)) as u64;
@@ -38,14 +43,20 @@ pub fn print_progress(current_sector: i32, start_sector: i32, total_sectors: u32
     let spin = spin_chars();
     let spinner = spin[current_sector.rem_euclid(spin.len() as i32) as usize];
 
-    print!(
+    Some(format!(
         "\r  {}{} {} [{}]",
         spinner,
         status,
         bar,
         format!("{}%", pct).cyan()
-    );
-    let _ = std::io::stdout().flush();
+    ))
+}
+
+pub fn print_progress(current_sector: i32, start_sector: i32, total_sectors: u32, status: &str) {
+    if let Some(line) = format_progress(current_sector, start_sector, total_sectors, status) {
+        print!("{}", line);
+        let _ = std::io::stdout().flush();
+    }
 }
 
 pub fn print_warning(message: &str) {
@@ -62,21 +73,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_bar_at_start() {
-        print_progress(0, 0, 1, " ");
+    fn progress_bar_returns_none_for_zero_total_sectors() {
+        assert!(format_progress(0, 0, 0, " ").is_none());
     }
 
     #[test]
-    fn progress_bar_at_end() {
-        // Previously panicked when done (6) > total_sectors (5) due to `33 - filled` underflow.
-        print_progress(5, 0, 5, " ");
-        print_progress(4, 0, 5, " ");
+    fn progress_bar_at_start_midpoint_and_end() {
+        let start = format_progress(0, 0, 100, " ").unwrap();
+        assert!(start.contains("1%"));
+        assert!(start.contains('░'));
+
+        let mid = format_progress(49, 0, 100, "🔧").unwrap();
+        assert!(mid.contains("50%"));
+        assert!(mid.contains("🔧"));
+        assert!(mid.contains('█'));
+        assert!(mid.contains('░'));
+
+        let end = format_progress(4, 0, 5, " ").unwrap();
+        assert!(end.contains("100%"));
+        assert_eq!(end.matches('█').count(), BAR_WIDTH);
+        assert_eq!(end.matches('░').count(), 0);
     }
 
     #[test]
-    fn progress_bar_handles_zero_and_negative_and_large_sectors() {
-        print_progress(0, 0, 0, " ");
-        print_progress(-5, 0, 10, " ");
-        print_progress(i32::MAX, 0, u32::MAX, " ");
+    fn progress_bar_clamps_overshoot_negative_and_large_sectors() {
+        let overshoot = format_progress(10, 0, 5, " ").unwrap();
+        assert!(overshoot.contains("100%"));
+        assert_eq!(overshoot.matches('█').count(), BAR_WIDTH);
+        assert_eq!(overshoot.matches('░').count(), 0);
+
+        let negative = format_progress(-5, 0, 10, " ").unwrap();
+        assert!(negative.contains("0%"));
+        assert_eq!(negative.matches('█').count(), 0);
+        assert_eq!(negative.matches('░').count(), BAR_WIDTH);
+
+        let large = format_progress(i32::MAX, 0, u32::MAX, " ").unwrap();
+        assert!(large.contains("50%"));
     }
 }

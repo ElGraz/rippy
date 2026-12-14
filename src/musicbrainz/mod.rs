@@ -691,4 +691,137 @@ mod tests {
             vec![None, Some("Guest Artist".to_string())]
         );
     }
+
+    #[test]
+    fn parse_cdstub_falls_back_on_empty_fields() {
+        let stub = CdStubResponse {
+            title: "   ".to_string(),
+            artist: String::new(),
+            barcode: None,
+            tracks: vec![CdStubTrack {
+                title: "Untitled".to_string(),
+                artist: Some("   ".to_string()),
+            }],
+        };
+
+        let album = parse_cdstub(stub);
+        assert_eq!(album.title, UNKNOWN_TITLE);
+        assert_eq!(album.artist, UNKNOWN_ARTIST);
+        assert_eq!(album.track_artists, vec![None]);
+    }
+
+    #[test]
+    fn discid_lookup_response_deserializes_real_discid_and_cdstub_json() {
+        let discid_json = r#"{
+            "id": "DISC_ID_123",
+            "offset-count": 2,
+            "sectors": 20000,
+            "offsets": [150, 10000],
+            "releases": []
+        }"#;
+        let parsed: DiscidLookupResponse = serde_json::from_str(discid_json).unwrap();
+        assert!(matches!(parsed, DiscidLookupResponse::Discid(d) if d.id == "DISC_ID_123"));
+
+        let cdstub_json = r#"{
+            "id": "STUB_ID_456",
+            "title": "Garage Tape",
+            "artist": "The Garages",
+            "barcode": "987654321",
+            "count": 2,
+            "tracks": [
+                {"title": "Track A", "length": 180000},
+                {"title": "Track B", "artist": "Feat X", "length": 210000}
+            ]
+        }"#;
+        let parsed: DiscidLookupResponse = serde_json::from_str(cdstub_json).unwrap();
+        match parsed {
+            DiscidLookupResponse::CdStub(stub) => {
+                let album = parse_cdstub(stub);
+                assert_eq!(album.title, "Garage Tape");
+                assert_eq!(album.artist, "The Garages");
+                assert_eq!(album.tracks.len(), 2);
+                assert_eq!(album.track_artists, vec![None, Some("Feat X".to_string())]);
+            }
+            DiscidLookupResponse::Discid(_) => panic!("expected CdStub variant"),
+        }
+    }
+
+    #[test]
+    fn parse_releases_skips_empty_media_and_handles_missing_artist_and_none_packaging() {
+        let empty_media_release = Release {
+            id: "rel-empty".to_string(),
+            title: "No Media".to_string(),
+            status_id: None,
+            status: None,
+            date: None,
+            country: None,
+            quality: None,
+            barcode: None,
+            disambiguation: None,
+            packaging_id: None,
+            packaging: None,
+            relations: None,
+            release_group: None,
+            artist_credit: None,
+            media: Some(vec![]),
+            label_info: None,
+            tags: None,
+            aliases: None,
+            genres: None,
+            annotation: None,
+            asin: None,
+            text_representation: None,
+            cover_art_archive: None,
+            release_events: None,
+            score: None,
+        };
+
+        let fallback_release = Release {
+            id: "rel-fallback".to_string(),
+            title: "Fallback Album".to_string(),
+            status_id: None,
+            status: Some(ReleaseStatus::Bootleg),
+            date: None,
+            country: None,
+            quality: None,
+            barcode: None,
+            disambiguation: None,
+            packaging_id: None,
+            packaging: Some(ReleasePackaging::None),
+            relations: None,
+            release_group: None,
+            artist_credit: None,
+            media: Some(vec![Media {
+                id: "med-1".to_string(),
+                discs: None,
+                title: None,
+                position: None,
+                track_count: 1,
+                disc_count: None,
+                format_id: None,
+                format: None,
+                tracks: Some(vec![]),
+                track_offset: None,
+                data_tracks: None,
+            }]),
+            label_info: None,
+            tags: Some(vec![make_tag("live", Some(4))]),
+            aliases: None,
+            genres: None,
+            annotation: None,
+            asin: None,
+            text_representation: None,
+            cover_art_archive: None,
+            release_events: None,
+            score: None,
+        };
+
+        let albums = parse_releases("ANY_DISC", vec![empty_media_release, fallback_release]);
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].artist, UNKNOWN_ARTIST);
+        assert_eq!(albums[0].packaging, "");
+        assert_eq!(albums[0].release_status, "bootleg");
+        assert_eq!(albums[0].disc_number, 1);
+        assert_eq!(albums[0].genre, vec!["live"]);
+    }
 }
