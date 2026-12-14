@@ -194,6 +194,32 @@ pub fn build_save_path(
     ))
 }
 
+/// Builds the temporary `.part` path used while a track is being ripped.
+fn part_path_for(output_path: &std::path::Path) -> std::path::PathBuf {
+    let mut os = output_path.as_os_str().to_os_string();
+    os.push(".part");
+    std::path::PathBuf::from(os)
+}
+
+/// Runs `write_fn` against a temporary `.part` file, renaming it to `output_path`
+/// on success or removing the partial file on any error.
+fn write_atomically(
+    output_path: &std::path::Path,
+    write_fn: impl FnOnce(&std::path::Path) -> Result<()>,
+) -> Result<()> {
+    let part_path = part_path_for(output_path);
+    match write_fn(&part_path) {
+        Ok(()) => {
+            std::fs::rename(&part_path, output_path)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part_path);
+            Err(e)
+        }
+    }
+}
+
 // --- rip_and_encode_track -------------------------------------------------
 
 pub fn rip_and_encode_track(
@@ -209,13 +235,6 @@ pub fn rip_and_encode_track(
         std::fs::create_dir_all(parent)?;
     }
     progress::print_track_header(track_num, total_tracks, &meta.title, &output_path);
-
-    let comments = tags::build_comments(album, meta, total_tracks);
-    let file = std::fs::File::create(&output_path)?;
-    let writer = std::io::BufWriter::new(file);
-    let options = Options::best().comment(comments);
-    let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
-        .map_err(|e| anyhow!("Failed to build FLAC encoder: {:?}", e))?;
 
     let start_sector = device.track_first_sector(track_num as u8)?;
     let end_sector = device.track_last_sector(track_num as u8)?;
@@ -236,47 +255,60 @@ pub fn rip_and_encode_track(
         ));
     }
     let total_sectors = (i64::from(end_sector) - i64::from(start_sector) + 1) as u32;
-    let mut current_sector = start_sector;
+    let comments = tags::build_comments(album, meta, total_tracks);
 
     TRACK_STATS.with(|cell| cell.set(ParanoiaStats::default()));
-    let mut i32_samples: Vec<i32> = Vec::with_capacity(SAMPLES_PER_SECTOR);
 
-    while current_sector <= end_sector {
-        if signal::is_interrupted() {
-            print!(
-                "\r  {}",
-                "Do you want to stop the rip process and quit? [y/N]".bold()
-            );
-            std::io::stdout().flush()?;
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-                return Err(anyhow!("User interrupted the rip process."));
+    write_atomically(&output_path, |part_path| {
+        let file = std::fs::File::create(part_path)?;
+        let writer = std::io::BufWriter::new(file);
+        let options = Options::best().comment(comments);
+        let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
+            .map_err(|e| anyhow!("Failed to build FLAC encoder: {:?}", e))?;
+
+        let mut current_sector = start_sector;
+        let mut i32_samples: Vec<i32> = Vec::with_capacity(SAMPLES_PER_SECTOR);
+
+        while current_sector <= end_sector {
+            if signal::is_interrupted() {
+                print!(
+                    "\r  {}",
+                    "Do you want to stop the rip process and quit? [y/N]".bold()
+                );
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                    return Err(anyhow!("User interrupted the rip process."));
+                }
+                signal::reset();
             }
-            signal::reset();
+
+            let sector_raw_ptr =
+                unsafe { cdio_paranoia_read(device.paranoia_ptr(), Some(read_cb)) };
+            if sector_raw_ptr.is_null() {
+                return Err(anyhow!("Read error at sector {}.", current_sector));
+            }
+            let sector_samples: &[i16] = unsafe {
+                std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR)
+            };
+
+            progress::print_progress(current_sector, start_sector, total_sectors, current_glyph());
+
+            i32_samples.clear();
+            i32_samples.extend(sector_samples.iter().map(|&s| s as i32));
+            encoder
+                .write(&i32_samples)
+                .map_err(|e| anyhow!("FLAC encoding failed: {:?}", e))?;
+
+            current_sector += 1;
         }
 
-        let sector_raw_ptr = unsafe { cdio_paranoia_read(device.paranoia_ptr(), Some(read_cb)) };
-        if sector_raw_ptr.is_null() {
-            return Err(anyhow!("Read error at sector {}.", current_sector));
-        }
-        let sector_samples: &[i16] =
-            unsafe { std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR) };
-
-        progress::print_progress(current_sector, start_sector, total_sectors, current_glyph());
-
-        i32_samples.clear();
-        i32_samples.extend(sector_samples.iter().map(|&s| s as i32));
         encoder
-            .write(&i32_samples)
-            .map_err(|e| anyhow!("FLAC encoding failed: {:?}", e))?;
-
-        current_sector += 1;
-    }
-
-    encoder
-        .finalize()
-        .map_err(|e| anyhow!("Failed to finalize FLAC: {:?}", e))?;
+            .finalize()
+            .map_err(|e| anyhow!("Failed to finalize FLAC: {:?}", e))?;
+        Ok(())
+    })?;
 
     let stats = TRACK_STATS.with(Cell::get);
     if stats.has_issues() {
@@ -402,5 +434,43 @@ mod tests {
         assert_eq!(stats.skips, 1);
         assert_eq!(stats.dropped_duped, 1);
         assert_eq!(stats.read_errors, 1);
+    }
+
+    #[test]
+    fn part_path_appends_part_extension() {
+        let p = std::path::Path::new("/tmp/01 - Song.flac");
+        assert_eq!(
+            part_path_for(p),
+            std::path::PathBuf::from("/tmp/01 - Song.flac.part")
+        );
+    }
+
+    #[test]
+    fn write_atomically_renames_on_success_and_cleans_up_on_error() {
+        let tmp_dir = std::env::temp_dir().join(format!("rippy_atomic_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let ok_path = tmp_dir.join("01 - Good.flac");
+        write_atomically(&ok_path, |part| {
+            std::fs::write(part, b"flac-bytes")?;
+            assert!(part.exists());
+            assert!(!ok_path.exists());
+            Ok(())
+        })
+        .unwrap();
+        assert!(ok_path.exists());
+        assert!(!part_path_for(&ok_path).exists());
+        assert_eq!(std::fs::read(&ok_path).unwrap(), b"flac-bytes");
+
+        let err_path = tmp_dir.join("02 - Aborted.flac");
+        let res = write_atomically(&err_path, |part| {
+            std::fs::write(part, b"partial-corrupt")?;
+            Err(anyhow!("User interrupted the rip process."))
+        });
+        assert!(res.is_err());
+        assert!(!err_path.exists());
+        assert!(!part_path_for(&err_path).exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

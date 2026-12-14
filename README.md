@@ -56,8 +56,8 @@ Tracks will be extracted and converted to FLAC, automatically filling in all the
 
 This tool depends on the following system libraries:
 
-- `libcdio` (with paranoia support)
-- `libdiscid`
+- `libcdio` (with `cdda` and `paranoia` support)
+- `pkg-config`
 
 ## Building
 
@@ -65,7 +65,7 @@ Install the required system dependencies:
 
 ```bash
 # Debian/Ubuntu
-sudo apt-get install libcdio-dev libcdio-paranoia-dev libdiscid-dev libiso9660-dev libudf-dev
+sudo apt-get install libcdio-dev libcdio-cdda-dev libcdio-paranoia-dev libiso9660-dev libudf-dev pkg-config
 ```
 
 ### Running

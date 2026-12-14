@@ -32,7 +32,7 @@ fn print_version() -> ! {
 }
 
 fn main() {
-    for arg in std::env::args().skip(1) {
+    if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--help" => print_help(),
             "--version" => print_version(),
@@ -76,15 +76,15 @@ fn main() {
         if total_tracks == 1 { "" } else { "s" }
     );
 
-    let disc_id = match disc_id::compute(&mut device, first_track, total_tracks, has_trailing_data)
-    {
-        Ok(id) => id,
-        Err(e) => print_error_and_exit(&e.to_string()),
-    };
-    println!("  ID: {}", disc_id.bold().dimmed());
+    let disc_info =
+        match disc_id::compute(&mut device, first_track, total_tracks, has_trailing_data) {
+            Ok(info) => info,
+            Err(e) => print_error_and_exit(&e.to_string()),
+        };
+    println!("  ID: {}", disc_info.id.bold().dimmed());
 
-    let metadata = match musicbrainz::fetch_album_metadata(&disc_id) {
-        Ok(albums) => match select_album(albums) {
+    let metadata = match musicbrainz::fetch_album_metadata(&disc_info.id) {
+        Ok(musicbrainz::LookupResult::Releases(albums)) => match select_album(albums) {
             Ok(Some(meta)) => Some(meta),
             Ok(None) => {
                 status!(
@@ -92,11 +92,32 @@ fn main() {
                     yellow,
                     "No matching release found in MusicBrainz — continuing with default tags."
                 );
+                println!("  Submit this CD: {}", disc_info.submission_url.cyan());
                 println!();
                 None
             }
             Err(e) => print_error_and_exit(&e.to_string()),
         },
+        Ok(musicbrainz::LookupResult::CdStub(stub)) => {
+            status!(
+                "!",
+                yellow,
+                "Only a MusicBrainz CDStub was found (not a full release) — using basic tags."
+            );
+            println!("  Add this CD to MusicBrainz: {}", disc_info.submission_url.cyan());
+            println!();
+            Some(stub)
+        }
+        Ok(musicbrainz::LookupResult::NotFound) => {
+            status!(
+                "!",
+                yellow,
+                "No matching release found in MusicBrainz — continuing with default tags."
+            );
+            println!("  Add this CD to MusicBrainz: {}", disc_info.submission_url.cyan());
+            println!();
+            None
+        }
         Err(e) => {
             status!("!", yellow, "{} — continuing with default tags.", e);
             println!();
@@ -105,7 +126,7 @@ fn main() {
     };
 
     let summary = metadata.as_ref().cloned().unwrap_or_default();
-    ui::summary::print_disc_summary(&summary, total_tracks, &disc_id);
+    ui::summary::print_disc_summary(&summary, total_tracks, &disc_info.id);
     println!();
 
     if !input::confirm("Ready to rip?").unwrap_or(false) {

@@ -32,7 +32,14 @@ pub(crate) fn lead_out_offset(
     }
 }
 
-/// Compute a MusicBrainz Disc ID from raw TOC offsets.
+/// Computed MusicBrainz Disc ID along with its submission URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscIdInfo {
+    pub id: String,
+    pub submission_url: String,
+}
+
+/// Compute a MusicBrainz Disc ID and submission URL from raw TOC offsets.
 ///
 /// `track_lbas` must contain one starting LBA per track from `first_track..=last_track`.
 pub(crate) fn compute_from_offsets(
@@ -41,7 +48,7 @@ pub(crate) fn compute_from_offsets(
     lead_out_lba: i32,
     track_lbas: &[i32],
     has_trailing_data: bool,
-) -> Result<String> {
+) -> Result<DiscIdInfo> {
     if first_track == 0 || last_track < first_track || last_track > MAX_AUDIO_TRACKS {
         return Err(anyhow!(
             "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
@@ -83,17 +90,29 @@ pub(crate) fn compute_from_offsets(
     // SHA-1 → standard Base64, then MusicBrainz substitutions: + → .  / → _  = → -
     let digest = Sha1::digest(hash_input.as_bytes());
     let b64 = STANDARD.encode(digest);
-    Ok(b64.replace('+', ".").replace('/', "_").replace('=', "-"))
+    let id = b64.replace('+', ".").replace('/', "_").replace('=', "-");
+
+    // MusicBrainz CD TOC submission URL (matches libdiscid's discid_get_submission_url):
+    // https://musicbrainz.org/cdtoc/attach?id=<id>&tracks=<count>&toc=<first>+<last>+<leadout>+<t1>+...
+    let mut toc = format!("{}+{}+{}", first_track, last_track, offsets[0]);
+    for t in first_track..=last_track {
+        write!(toc, "+{}", offsets[t as usize]).unwrap();
+    }
+    let submission_url = format!(
+        "https://musicbrainz.org/cdtoc/attach?id={id}&tracks={expected_tracks}&toc={toc}"
+    );
+
+    Ok(DiscIdInfo { id, submission_url })
 }
 
-/// Compute a MusicBrainz Disc ID from the CD's TOC data.
+/// Compute a MusicBrainz Disc ID and submission URL from the CD's TOC data.
 #[must_use]
 pub fn compute(
     device: &mut CdDevice,
     first_track: u32,
     total_tracks: u32,
     has_trailing_data: bool,
-) -> Result<String> {
+) -> Result<DiscIdInfo> {
     if total_tracks == 0 {
         return Err(anyhow!("Cannot compute Disc ID for a disc with 0 tracks."));
     }
