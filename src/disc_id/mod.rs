@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
 use std::fmt::Write;
@@ -9,22 +9,48 @@ use crate::cdio::CdDevice;
 /// the 150-sector lead-in pregap. libcdio returns LBA values starting at 0, so we
 /// must add 150 to every offset to match what the spec expects.
 const PREGAP_OFFSET: i32 = 150;
+const MAX_AUDIO_TRACKS: u32 = 99;
 
-/// Compute a MusicBrainz Disc ID from the CD's TOC data.
-#[must_use]
-pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Result<String> {
-    let last_track = first_track + total_tracks - 1;
+/// Compute a MusicBrainz Disc ID from raw TOC offsets.
+///
+/// `track_lbas` must contain one starting LBA per track from `first_track..=last_track`.
+pub(crate) fn compute_from_offsets(
+    first_track: u32,
+    last_track: u32,
+    lead_out_lba: i32,
+    track_lbas: &[i32],
+) -> Result<String> {
+    if first_track == 0 || last_track < first_track || last_track > MAX_AUDIO_TRACKS {
+        return Err(anyhow!(
+            "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
+            first_track,
+            last_track,
+            MAX_AUDIO_TRACKS
+        ));
+    }
+
+    let expected_tracks = (last_track - first_track + 1) as usize;
+    if track_lbas.len() != expected_tracks {
+        return Err(anyhow!(
+            "Track offset count mismatch: expected {}, got {}",
+            expected_tracks,
+            track_lbas.len()
+        ));
+    }
 
     // Build per-track sector offsets (as expected by the MusicBrainz spec).
     // offsets[0] = lead-out position; offsets[1..=99] = per-track (unused slots stay 0).
     let mut offsets = [0i32; 100];
+    offsets[0] = lead_out_lba
+        .checked_add(1)
+        .and_then(|v| v.checked_add(PREGAP_OFFSET))
+        .ok_or_else(|| anyhow!("Lead-out LBA overflow: {}", lead_out_lba))?;
 
-    let lead_out_lba = device.track_last_sector(last_track as u8)?;
-    offsets[0] = lead_out_lba + 1 + PREGAP_OFFSET;
-
-    for t in first_track..=last_track {
-        let lba = device.track_first_sector(t as u8)?;
-        offsets[t as usize] = lba + PREGAP_OFFSET;
+    for (i, &lba) in track_lbas.iter().enumerate() {
+        let track_num = first_track as usize + i;
+        offsets[track_num] = lba
+            .checked_add(PREGAP_OFFSET)
+            .ok_or_else(|| anyhow!("Track {} LBA overflow: {}", track_num, lba))?;
     }
 
     // Hash input: first_track(2) + last_track(2) + 100 offset slots (each 8), all uppercase hex.
@@ -39,6 +65,33 @@ pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Re
     let digest = Sha1::digest(hash_input.as_bytes());
     let b64 = STANDARD.encode(digest);
     Ok(b64.replace('+', ".").replace('/', "_").replace('=', "-"))
+}
+
+/// Compute a MusicBrainz Disc ID from the CD's TOC data.
+#[must_use]
+pub fn compute(device: &mut CdDevice, first_track: u32, total_tracks: u32) -> Result<String> {
+    if total_tracks == 0 {
+        return Err(anyhow!("Cannot compute Disc ID for a disc with 0 tracks."));
+    }
+    let last_track = first_track
+        .checked_add(total_tracks - 1)
+        .ok_or_else(|| anyhow!("Track count overflow"))?;
+    if first_track == 0 || last_track > MAX_AUDIO_TRACKS {
+        return Err(anyhow!(
+            "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
+            first_track,
+            last_track,
+            MAX_AUDIO_TRACKS
+        ));
+    }
+
+    let lead_out_lba = device.track_last_sector(last_track as u8)?;
+    let mut track_lbas = Vec::with_capacity(total_tracks as usize);
+    for t in first_track..=last_track {
+        track_lbas.push(device.track_first_sector(t as u8)?);
+    }
+
+    compute_from_offsets(first_track, last_track, lead_out_lba, &track_lbas)
 }
 
 #[cfg(test)]

@@ -19,19 +19,24 @@ pub fn print_track_header(
     );
 }
 
+const BAR_WIDTH: usize = 33;
+
 pub fn print_progress(current_sector: i32, start_sector: i32, total_sectors: u32, status: &str) {
     if total_sectors == 0 {
         return;
     }
-    let done = (current_sector - start_sector + 1).max(0) as u32;
-    let pct = done * 100 / total_sectors;
-    let filled = (done * 33 / total_sectors) as usize;
+    let done = (i64::from(current_sector) - i64::from(start_sector) + 1)
+        .clamp(0, i64::from(total_sectors)) as u64;
+    let total = u64::from(total_sectors);
+    let pct = done * 100 / total;
+    let filled = ((done * BAR_WIDTH as u64 / total) as usize).min(BAR_WIDTH);
     let bar = format!(
         "{}{}",
         "█".green().to_string().repeat(filled),
-        "░".dimmed().to_string().repeat(33 - filled)
+        "░".dimmed().to_string().repeat(BAR_WIDTH - filled)
     );
-    let spinner = spin_chars()[(current_sector as usize) % spin_chars().len()];
+    let spin = spin_chars();
+    let spinner = spin[current_sector.rem_euclid(spin.len() as i32) as usize];
 
     print!(
         "\r  {}{} {} [{}]",
@@ -58,19 +63,20 @@ mod tests {
 
     #[test]
     fn progress_bar_at_start() {
-        // At start: done=1, total_sectors could be any value
-        // The bar should have at least 1 filled segment
-        // This test just ensures no panics occur
-        let _ = std::panic::catch_unwind(|| {
-            print_progress(0, 0, 1, " ");
-        });
+        print_progress(0, 0, 1, " ");
     }
 
     #[test]
     fn progress_bar_at_end() {
-        // When done == total_sectors, bar should be all filled (28 chars)
-        let _ = std::panic::catch_unwind(|| {
-            print_progress(5, 0, 5, " ");
-        });
+        // Previously panicked when done (6) > total_sectors (5) due to `33 - filled` underflow.
+        print_progress(5, 0, 5, " ");
+        print_progress(4, 0, 5, " ");
+    }
+
+    #[test]
+    fn progress_bar_handles_zero_and_negative_and_large_sectors() {
+        print_progress(0, 0, 0, " ");
+        print_progress(-5, 0, 10, " ");
+        print_progress(i32::MAX, 0, u32::MAX, " ");
     }
 }

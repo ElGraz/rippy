@@ -23,10 +23,13 @@ impl CdDrive {
     }
 
     pub fn get_path(&self) -> String {
-        let path = unsafe { std::ffi::CStr::from_ptr((*self.drive).cdda_device_name) }
+        let name_ptr = unsafe { (*self.drive).cdda_device_name };
+        if name_ptr.is_null() {
+            return "<unknown>".to_string();
+        }
+        unsafe { std::ffi::CStr::from_ptr(name_ptr) }
             .to_string_lossy()
-            .into_owned();
-        path
+            .into_owned()
     }
 }
 
@@ -68,10 +71,14 @@ impl CdDevice {
         if self.is_open {
             return Ok(());
         }
+        if self.drive.is_null() {
+            return Err(anyhow!("CD drive handle is already closed."));
+        }
 
         let open_result = unsafe { cdio_cddap_open(self.drive) };
         if open_result != 0 {
             unsafe { cdio_cddap_close(self.drive) };
+            self.drive = std::ptr::null_mut();
             return Err(anyhow!(
                 "Could not open drive for CD-DA (error {}). Is a CD-DA disc inserted?",
                 open_result
@@ -81,6 +88,7 @@ impl CdDevice {
         let paranoia = unsafe { cdio_paranoia_init(self.drive) };
         if paranoia.is_null() {
             unsafe { cdio_cddap_close(self.drive) };
+            self.drive = std::ptr::null_mut();
             return Err(anyhow!("Failed to initialize the cdio paranoia engine."));
         }
 
@@ -151,7 +159,33 @@ impl Drop for CdDevice {
             if !self.paranoia.is_null() {
                 cdio_paranoia_free(self.paranoia);
             }
-            cdio_cddap_close(self.drive);
+            if !self.drive.is_null() {
+                cdio_cddap_close(self.drive);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_cd_device_open_returns_err_and_drops_safely() {
+        let mut device = CdDevice {
+            drive: std::ptr::null_mut(),
+            paranoia: std::ptr::null_mut(),
+            is_open: false,
+        };
+        assert!(device.open().is_err());
+        drop(device);
+    }
+
+    #[test]
+    fn cd_drive_null_ptr_drops_safely() {
+        let drive = CdDrive {
+            drive: std::ptr::null_mut(),
+        };
+        drop(drive);
     }
 }
