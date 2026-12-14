@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     #[serde(default = "default_base_path")]
     pub base_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 fn default_base_path() -> PathBuf {
@@ -32,7 +34,18 @@ fn expand_tilde(input: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(input)
 }
 
+fn non_empty_trimmed(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|v| !v.is_empty())
+}
+
 impl Config {
+    /// Returns the CD device path to use: CLI override takes precedence over
+    /// `config.toml`, and empty/whitespace values fall back to autodetection (`None`).
+    #[must_use]
+    pub fn effective_device<'a>(&'a self, cli_override: Option<&'a str>) -> Option<&'a str> {
+        non_empty_trimmed(cli_override).or_else(|| non_empty_trimmed(self.device.as_deref()))
+    }
+
     pub fn load() -> Result<Self> {
         let dirs = xdg::BaseDirectories::with_prefix("rippy");
 
@@ -61,6 +74,7 @@ impl Config {
             } else {
                 expand_tilde(trimmed, home.as_deref())
             },
+            device: None,
         };
 
         let path = dirs.place_config_file("config.toml")?;
@@ -96,6 +110,53 @@ mod tests {
         assert_eq!(
             expand_tilde("~other/music", Some(home)),
             PathBuf::from("~other/music")
+        );
+    }
+
+    #[test]
+    fn config_parses_optional_device_field() {
+        let without_device: Config = toml::from_str(r#"base_path = "/music""#).unwrap();
+        assert_eq!(without_device.device, None);
+        assert_eq!(without_device.effective_device(None), None);
+
+        let empty_device: Config = toml::from_str(
+            r#"
+            base_path = "/music"
+            device = "   "
+            "#,
+        )
+        .unwrap();
+        assert_eq!(empty_device.effective_device(None), None);
+
+        let with_device: Config = toml::from_str(
+            r#"
+            base_path = "/music"
+            device = "/dev/sr1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(with_device.effective_device(None), Some("/dev/sr1"));
+    }
+
+    #[test]
+    fn cli_device_overrides_config_and_default() {
+        let with_device = Config {
+            base_path: PathBuf::from("/music"),
+            device: Some("/dev/sr1".to_string()),
+        };
+        assert_eq!(
+            with_device.effective_device(Some("/dev/cdrom")),
+            Some("/dev/cdrom")
+        );
+        assert_eq!(with_device.effective_device(Some("  ")), Some("/dev/sr1"));
+
+        let without_device = Config {
+            base_path: PathBuf::from("/music"),
+            device: None,
+        };
+        assert_eq!(
+            without_device.effective_device(Some("/dev/sr0")),
+            Some("/dev/sr0")
         );
     }
 }

@@ -21,8 +21,9 @@ fn print_help() -> ! {
     println!("Usage: rippy [OPTIONS]");
     println!();
     println!("Options:");
-    println!("  --help     Show this help message");
-    println!("  --version  Show version");
+    println!("  -d, --device <PATH>  CD drive device path (overrides config and autodetect)");
+    println!("  -h, --help           Show this help message");
+    println!("  -V, --version        Show version");
     std::process::exit(0);
 }
 
@@ -31,17 +32,65 @@ fn print_version() -> ! {
     std::process::exit(0);
 }
 
-fn main() {
-    if let Some(arg) = std::env::args().nth(1) {
-        match arg.as_str() {
-            "--help" => print_help(),
-            "--version" => print_version(),
-            _ => {
-                eprintln!("Unknown option: {}", arg);
-                std::process::exit(2);
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliOptions {
+    device: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run(CliOptions),
+    Help,
+    Version,
+}
+
+fn parse_args<I, S>(args: I) -> Result<CliAction>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut opts = CliOptions::default();
+    let mut iter = args.into_iter();
+
+    while let Some(arg) = iter.next() {
+        let arg = arg.as_ref();
+        match arg {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "-d" | "--device" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Option '{}' requires a device path.", arg))?;
+                let trimmed = value.as_ref().trim();
+                if trimmed.is_empty() {
+                    return Err(anyhow::anyhow!("Option '{}' requires a non-empty device path.", arg));
+                }
+                opts.device = Some(trimmed.to_string());
             }
+            _ if arg.starts_with("--device=") => {
+                let trimmed = arg.trim_start_matches("--device=").trim();
+                if trimmed.is_empty() {
+                    return Err(anyhow::anyhow!("Option '--device' requires a non-empty device path."));
+                }
+                opts.device = Some(trimmed.to_string());
+            }
+            _ => return Err(anyhow::anyhow!("Unknown option: {}", arg)),
         }
     }
+
+    Ok(CliAction::Run(opts))
+}
+
+fn main() {
+    let cli = match parse_args(std::env::args().skip(1)) {
+        Ok(CliAction::Run(opts)) => opts,
+        Ok(CliAction::Help) => print_help(),
+        Ok(CliAction::Version) => print_version(),
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(2);
+        }
+    };
 
     let config = Config::load()
         .unwrap_or_else(|e| print_error_and_exit(&format!("Failed to load configuration: {}", e)));
@@ -58,9 +107,10 @@ fn main() {
     );
     println!();
 
-    let drive = match cdio::CdDrive::new() {
-        Some(d) => d,
-        None => print_error_and_exit("No CD drive found. Is the drive connected?"),
+    let selected_device = config.effective_device(cli.device.as_deref());
+    let drive = match cdio::CdDrive::open_or_autodetect(selected_device) {
+        Ok(d) => d,
+        Err(e) => print_error_and_exit(&e.to_string()),
     };
     println!("  {} {}", "Reading from".dimmed(), drive.get_path());
 
@@ -214,4 +264,52 @@ fn print_error_and_exit(message: &str) -> ! {
 fn abort() -> ! {
     status!("!", yellow, "Aborted.");
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_handles_defaults_help_and_version() {
+        assert_eq!(
+            parse_args::<_, &str>([]).unwrap(),
+            CliAction::Run(CliOptions { device: None })
+        );
+        assert_eq!(parse_args(["--help"]).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(["-h"]).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(["--version"]).unwrap(), CliAction::Version);
+        assert_eq!(parse_args(["-V"]).unwrap(), CliAction::Version);
+    }
+
+    #[test]
+    fn parse_args_handles_device_flag_variants() {
+        assert_eq!(
+            parse_args(["--device", "/dev/sr1"]).unwrap(),
+            CliAction::Run(CliOptions {
+                device: Some("/dev/sr1".to_string())
+            })
+        );
+        assert_eq!(
+            parse_args(["-d", "/dev/sr0"]).unwrap(),
+            CliAction::Run(CliOptions {
+                device: Some("/dev/sr0".to_string())
+            })
+        );
+        assert_eq!(
+            parse_args(["--device=/dev/cdrom"]).unwrap(),
+            CliAction::Run(CliOptions {
+                device: Some("/dev/cdrom".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn parse_args_rejects_missing_empty_or_unknown_options() {
+        assert!(parse_args(["--device"]).is_err());
+        assert!(parse_args(["-d"]).is_err());
+        assert!(parse_args(["--device", "   "]).is_err());
+        assert!(parse_args(["--device="]).is_err());
+        assert!(parse_args(["--unknown"]).is_err());
+    }
 }
