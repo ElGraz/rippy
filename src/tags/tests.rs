@@ -1,20 +1,24 @@
 use super::*;
 
 fn sample_meta() -> TrackMetadata {
-    let mut meta = TrackMetadata::default();
-    meta.number = 1;
-    meta.title = "Test Track".into();
-    meta.artist = "Test Artist".into();
-    meta.album = "Test Album".into();
-    meta.album_id = "abc123".into();
-    meta.track_id = "track456".into();
-    meta.media_format = "Audio".into();
-    meta.country = "US".into();
-    meta.genre = vec!["Rock".to_string()];
-    meta.disc_number = Some(1);
-    meta.date = "2024-01-01".into();
-    meta.release_status = "official".into();
-    meta
+    TrackMetadata {
+        number: 1,
+        title: "Test Track".into(),
+        artist: "Test Artist".into(),
+        album_artist: "Album Artist".into(),
+        album: "Test Album".into(),
+        album_id: "abc123".into(),
+        barcode: "012345678905".into(),
+        track_id: "track456".into(),
+        release_group_id: "rg789".into(),
+        media_format: "CD".into(),
+        packaging: "Jewel Case".into(),
+        country: "US".into(),
+        genre: vec!["Rock".to_string()],
+        disc_number: Some(1),
+        date: "2024-01-01".into(),
+        release_status: "official".into(),
+    }
 }
 
 fn sample_album() -> AlbumMetadata {
@@ -40,54 +44,79 @@ fn sample_album() -> AlbumMetadata {
 #[test]
 fn comments_includes_required_fields() {
     let comments = build_comments(&sample_album(), &sample_meta(), 10);
-    assert!(comments.get("TITLE").is_some());
-    assert!(comments.get("ARTIST").is_some());
-    assert!(comments.get("ALBUM").is_some());
-    assert!(comments.get("TRACKNUMBER").is_some());
-    assert!(comments.get("TRACKTOTAL").is_some());
+    assert_eq!(comments.get("TITLE"), Some("Test Track"));
+    assert_eq!(comments.get("ARTIST"), Some("Test Artist"));
+    assert_eq!(comments.get("ALBUM"), Some("Test Album"));
+    assert_eq!(comments.get("TRACKNUMBER"), Some("1"));
+    assert_eq!(comments.get("TRACKTOTAL"), Some("10"));
 }
 
 #[test]
-fn comments_includes_optional_fields() {
+fn comments_includes_optional_fields_with_exact_values() {
     let mut meta = sample_meta();
     meta.album_artist = "Various Artists".into();
     let comments = build_comments(&sample_album(), &meta, 10);
-    assert_eq!(comments.get("ALBUMARTIST").unwrap(), "Various Artists");
-    assert!(comments.get("DATE").is_some());
-    assert!(comments.get("MUSICBRAINZ_ALBUMID").is_some());
-    assert!(comments.get("DISCNUMBER").is_some());
+    assert_eq!(comments.get("ALBUMARTIST"), Some("Various Artists"));
+    assert_eq!(comments.get("DATE"), Some("2024-01-01"));
+    assert_eq!(comments.get("RELEASESTATUS"), Some("official"));
+    assert_eq!(comments.get("MUSICBRAINZ_ALBUMID"), Some("abc123"));
+    assert_eq!(comments.get("BARCODE"), Some("012345678905"));
+    assert_eq!(comments.get("MUSICBRAINZ_TRACKID"), Some("track456"));
+    assert_eq!(comments.get("MUSICBRAINZ_RELEASEGROUPID"), Some("rg789"));
+    assert_eq!(comments.get("MEDIA"), Some("CD"));
+    assert_eq!(comments.get("RELEASEPACKAGING"), Some("Jewel Case"));
+    assert_eq!(comments.get("RELEASECOUNTRY"), Some("US"));
+    assert_eq!(comments.get("DISCNUMBER"), Some("1"));
+    assert_eq!(comments.get("TOTALDISCS"), Some("2"));
 }
 
 #[test]
 fn comments_no_duplicate_genres() {
-    // Both album and track have "Rock" — it should appear only once.
+    // Both album and track have "Rock" — it must appear exactly once, not twice.
     let meta = sample_meta();
     let album = sample_album();
     let comments = build_comments(&album, &meta, 10);
 
-    // Verify that calling build_comments twice with the same inputs
-    // produces identical results (no extra genres added).
-    let comments2 = build_comments(&album, &meta, 10);
+    let genres: Vec<&str> = comments.all("GENRE").collect();
+    assert_eq!(genres, vec!["Rock"]);
+}
 
-    // If genres were duplicated, the second call would produce different output.
-    // We check this by ensuring both calls produce a comment with GENRE present.
-    assert!(comments.get("GENRE").is_some());
-    assert_eq!(comments.get("GENRE"), comments2.get("GENRE"));
+#[test]
+fn comments_inserts_multiple_genres_and_skips_empty_entries() {
+    let mut meta = sample_meta();
+    meta.genre = vec!["Rock".into(), String::new(), "Indie".into(), "Pop".into()];
+    let comments = build_comments(&sample_album(), &meta, 10);
+
+    let genres: Vec<&str> = comments.all("GENRE").collect();
+    assert_eq!(genres, vec!["Rock", "Indie", "Pop"]);
+}
+
+#[test]
+fn comments_omits_disc_tags_for_single_disc_albums() {
+    let mut album = sample_album();
+    album.disc_count = 1;
+    album.disc_number = 1;
+    let comments = build_comments(&album, &sample_meta(), 10);
+    assert!(comments.get("DISCNUMBER").is_none());
+    assert!(comments.get("TOTALDISCS").is_none());
 }
 
 #[test]
 fn comments_skips_empty_fields() {
-    let meta = sample_meta();
+    let mut meta = sample_meta();
+    meta.barcode.clear();
+    meta.release_group_id.clear();
     let comments = build_comments(&sample_album(), &meta, 10);
-    // These are empty in sample_meta
     assert!(comments.get("BARCODE").is_none());
     assert!(comments.get("MUSICBRAINZ_RELEASEGROUPID").is_none());
 }
 
 #[test]
 fn tracknumber_contains_correct_value() {
-    let mut meta = TrackMetadata::default();
-    meta.number = 7;
+    let meta = TrackMetadata {
+        number: 7,
+        ..Default::default()
+    };
     let comments = build_comments(&sample_album(), &meta, 10);
     assert_eq!(comments.get("TRACKNUMBER").unwrap(), "7");
 }
@@ -102,26 +131,15 @@ fn tracktotal_contains_correct_value() {
 #[test]
 fn empty_metadata_has_no_optional_fields() {
     let meta = TrackMetadata::default();
-    // Use a single-disc album so DISCNUMBER/TOTALDISCS are not written.
     let single_disc_album = AlbumMetadata {
         title: "Test Album".into(),
         artist: "Test Artist".into(),
         album_id: "abc123".into(),
-        barcode: String::new(),
-        release_group_id: String::new(),
         media_format: "Audio CD".into(),
-        packaging: String::new(),
-        country: String::new(),
-        genre: vec![],
         disc_number: 1,
         disc_count: 1,
-        tracks: vec![],
-        track_artists: vec![],
-        date: String::new(),
-        release_status: String::new(),
+        ..Default::default()
     };
-    // In default, title and album are empty strings — they should still be present as required fields
-    // but all optional fields should be absent.
     let comments = build_comments(&single_disc_album, &meta, 1);
 
     assert!(comments.get("TITLE").is_some());
@@ -142,10 +160,12 @@ fn empty_metadata_has_no_optional_fields() {
         "RELEASEPACKAGING",
         "RELEASECOUNTRY",
         "GENRE",
+        "DISCNUMBER",
+        "TOTALDISCS",
     ];
-    for key in &optional_keys {
+    for key in optional_keys {
         assert!(
-            comments.get(*key).is_none(),
+            comments.get(key).is_none(),
             "Optional field {} should not be present for default metadata",
             key
         );

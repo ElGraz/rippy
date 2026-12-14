@@ -178,4 +178,29 @@ fn from_album_falls_back_to_defaults() {
     let track = TrackMetadata::from_album(3, 1, &album);
     assert_eq!(track.number, 3);
     assert_eq!(track.title, "Track 3"); // fallback title
+    assert!(track.track_id.is_empty());
+}
+
+#[test]
+fn from_album_handles_non_one_first_track_and_empty_track_artist() {
+    let album = AlbumMetadata {
+        title: "Mixed Mode".into(),
+        artist: "Album Artist".into(),
+        tracks: vec![
+            ("First Audio".into(), "rec-2".into()),
+            ("Second Audio".into(), "rec-3".into()),
+        ],
+        track_artists: vec![Some(String::new()), Some("Guest".into())],
+        ..Default::default()
+    };
+
+    let t2 = TrackMetadata::from_album(2, 2, &album);
+    assert_eq!(t2.number, 2);
+    assert_eq!(t2.title, "First Audio");
+    assert_eq!(t2.artist, "Album Artist"); // empty override ignored
+
+    let t3 = TrackMetadata::from_album(3, 2, &album);
+    assert_eq!(t3.number, 3);
+    assert_eq!(t3.title, "Second Audio");
+    assert_eq!(t3.artist, "Guest");
 }

@@ -473,4 +473,49 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn paranoia_status_from_raw_and_noteworthy() {
+        for raw in 0..=12 {
+            let st = ParanoiaStatus::from_raw(raw).expect("valid raw status");
+            assert_eq!(st.is_noteworthy(), raw >= 2);
+            assert!(!st.glyph().is_empty());
+        }
+        assert!(ParanoiaStatus::from_raw(13).is_none());
+        assert!(ParanoiaStatus::from_raw(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn paranoia_stats_no_issues_and_summary_formatting() {
+        let mut stats = ParanoiaStats::default();
+        assert!(!stats.has_issues());
+        stats.record(ParanoiaStatus::Read);
+        stats.record(ParanoiaStatus::Verify);
+        stats.record(ParanoiaStatus::Overlap);
+        assert!(!stats.has_issues());
+
+        stats.record(ParanoiaStatus::FixupAtom);
+        stats.record(ParanoiaStatus::ReadErr);
+        assert!(stats.has_issues());
+        assert_eq!(
+            stats.summary(),
+            "jitter fixes: 1, dropped/duped samples: 0, skips: 0, scratches: 0, read errors: 1"
+        );
+    }
+
+    #[test]
+    fn build_save_path_sanitizes_names_and_zero_pads_track_numbers() {
+        let album = AlbumMetadata {
+            title: "Vol. 1: Live/Unplugged".into(),
+            artist: "AC/DC".into(),
+            tracks: vec![("Back: In Black?".into(), "rec-1".into())],
+            ..Default::default()
+        };
+        let track = TrackMetadata::from_album(1, 1, &album);
+        let path = build_save_path(std::path::Path::new("/music"), &track, &album);
+        assert_eq!(
+            path,
+            std::path::PathBuf::from("/music/AC_DC/Vol. 1_ Live_Unplugged/01 - Back_ In Black_.flac")
+        );
+    }
 }

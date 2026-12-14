@@ -53,87 +53,35 @@ fn disc_id_length_is_consistent() {
 
 #[test]
 fn same_input_produces_same_disc_id() {
-    let input = format!(
-        "{:02X}{:02X}{}",
-        5u8,
-        12u8,
-        (0..100)
-            .map(|i| format!("{:08X}", i as i32))
-            .collect::<String>()
-    );
-
-    let id1 = hash_to_disc_id(&input);
-    let id2 = hash_to_disc_id(&input);
-    assert_eq!(id1, id2);
+    let info1 = super::compute_from_offsets(1, 3, 1500, &[0, 500, 1000], false).unwrap();
+    let info2 = super::compute_from_offsets(1, 3, 1500, &[0, 500, 1000], false).unwrap();
+    assert_eq!(info1, info2);
 }
 
 #[test]
 fn different_input_produces_different_disc_id() {
-    let input1 = format!(
-        "{:02X}{:02X}{}",
-        1u8,
-        3u8,
-        (0..100)
-            .map(|_i| format!("{:08X}", 0i32))
-            .collect::<String>()
-    );
-
-    let input2 = format!(
-        "{:02X}{:02X}{}",
-        1u8,
-        4u8,
-        (0..100)
-            .map(|_i| format!("{:08X}", 0i32))
-            .collect::<String>()
-    );
-
-    let id1 = hash_to_disc_id(&input1);
-    let id2 = hash_to_disc_id(&input2);
+    let info1 = super::compute_from_offsets(1, 3, 1500, &[0, 500, 1000], false).unwrap();
+    let info2 = super::compute_from_offsets(1, 4, 2000, &[0, 500, 1000, 1500], false).unwrap();
     assert_ne!(
-        id1, id2,
+        info1.id, info2.id,
         "Different inputs should produce different disc IDs"
     );
 }
 
 #[test]
 fn disc_id_with_realistic_offsets() {
-    // Simulate a 3-track CD with realistic LBA offsets:
-    // Track 1 at offset 0 (LBA), Track 2 at offset 500, Track 3 at offset 1000, lead-out at 1500
-    let first_track = 1u8;
-    let last_track = 3u8;
-
-    let mut offsets = vec![1651i32]; // lead_out: 1500 + 1 + 150 = 1651
-    offsets.push(150); // track 1: 0 + 150 = 150 (lead-in pregap)
-    offsets.push(650); // track 2: 500 + 150 = 650
-    offsets.push(1150); // track 3: 1000 + 150 = 1150
-    offsets.extend((4..=99).map(|_| 0i32));
-
-    let mut hash_input = format!("{:02X}{:02X}", first_track, last_track);
-    for offset in &offsets {
-        hash_input.push_str(&format!("{:08X}", offset));
-    }
-
-    let disc_id = hash_to_disc_id(&hash_input);
-    assert_eq!(disc_id.len(), 28);
-    assert!(!disc_id.contains('+'));
-    assert!(!disc_id.contains('/'));
-    assert!(!disc_id.contains('='));
+    let info = super::compute_from_offsets(1, 3, 1500, &[0, 500, 1000], false).unwrap();
+    assert_eq!(info.id.len(), 28);
+    assert!(!info.id.contains('+'));
+    assert!(!info.id.contains('/'));
+    assert!(!info.id.contains('='));
 }
 
 #[test]
 fn hash_input_format_with_single_track() {
-    // first_track=1, last_track=1, all offsets=0
-    let hash_input = format!(
-        "{:02X}{:02X}{}",
-        1u8,
-        1u8,
-        (0..100)
-            .map(|_| format!("{:08X}", 0i32))
-            .collect::<String>()
-    );
-
-    // The first 4 characters should be "0101" (first_track=01, last_track=01)
-    assert_eq!(&hash_input[0..4], "0101");
+    let info = super::compute_from_offsets(1, 1, 1000, &[0], false).unwrap();
+    assert_eq!(info.id.len(), 28);
+    assert!(info.submission_url.contains("&tracks=1&toc=1+1+1151+150"));
 }
 
 #[test]
@@ -152,7 +100,35 @@ fn compute_from_offsets_matches_manual_hash_and_builds_submission_url() {
     assert_eq!(info.id, expected_id);
     assert_eq!(
         info.submission_url,
-        format!("https://musicbrainz.org/cdtoc/attach?id={expected_id}&tracks=3&toc=1+3+1651+150+650+1150")
+        format!(
+            "https://musicbrainz.org/cdtoc/attach?id={expected_id}&tracks=3&toc=1+3+1651+150+650+1150"
+        )
+    );
+}
+
+#[test]
+fn compute_from_offsets_supports_non_one_first_track() {
+    let info = super::compute_from_offsets(2, 3, 2000, &[500, 1000], false).unwrap();
+    assert_eq!(info.id.len(), 28);
+    assert!(
+        info.submission_url
+            .ends_with("&tracks=2&toc=2+3+2151+650+1150"),
+        "unexpected submission URL: {}",
+        info.submission_url
+    );
+}
+
+#[test]
+fn compute_from_offsets_multisession_adjusts_id_and_url() {
+    let single = super::compute_from_offsets(1, 2, 20_000, &[0, 10_000], false).unwrap();
+    let multi = super::compute_from_offsets(1, 2, 20_000, &[0, 10_000], true).unwrap();
+    assert_ne!(single.id, multi.id);
+    assert!(
+        multi
+            .submission_url
+            .ends_with(&format!("&tracks=2&toc=1+2+{}+150+10150", 20_151 - 11_400)),
+        "unexpected multisession URL: {}",
+        multi.submission_url
     );
 }
 
@@ -171,10 +147,12 @@ fn compute_from_offsets_rejects_lba_overflow() {
 }
 
 #[test]
-fn lead_out_offset_adjusts_for_multisession_data_track() {
+fn lead_out_offset_adjusts_for_multisession_and_checks_overflow() {
     assert_eq!(super::lead_out_offset(20_000, false).unwrap(), 20_151);
     assert_eq!(
         super::lead_out_offset(20_000, true).unwrap(),
         20_151 - 11_400
     );
+    assert!(super::lead_out_offset(i32::MAX, false).is_err());
+    assert!(super::lead_out_offset(i32::MIN, true).is_err());
 }

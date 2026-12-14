@@ -111,6 +111,30 @@ mod tests {
             expand_tilde("~other/music", Some(home)),
             PathBuf::from("~other/music")
         );
+        assert_eq!(expand_tilde("~/Music", None), PathBuf::from("~/Music"));
+    }
+
+    #[test]
+    fn config_save_and_parse_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!("rippy_cfg_{}", std::process::id()));
+        let cfg_path = tmp_dir.join("nested").join("config.toml");
+
+        let cfg = Config {
+            base_path: PathBuf::from("/srv/music"),
+            device: Some("/dev/sr1".to_string()),
+        };
+        Config::save(&cfg_path, &cfg).unwrap();
+
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        let parsed: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(parsed.base_path, PathBuf::from("/srv/music"));
+        assert_eq!(parsed.device.as_deref(), Some("/dev/sr1"));
+
+        let empty_parsed: Config = toml::from_str("").unwrap();
+        assert!(!empty_parsed.base_path.as_os_str().is_empty());
+        assert_eq!(empty_parsed.device, None);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

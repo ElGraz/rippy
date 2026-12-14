@@ -104,4 +104,12 @@ mod tests {
     fn only_special_chars() {
         assert_eq!(sanitize("///"), "___");
     }
+
+    #[test]
+    fn dot_and_whitespace_only_names_become_underscore() {
+        assert_eq!(sanitize("."), "_");
+        assert_eq!(sanitize(".."), "_");
+        assert_eq!(sanitize("..."), "_");
+        assert_eq!(sanitize("   "), "_");
+    }
 }
