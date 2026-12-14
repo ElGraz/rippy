@@ -96,67 +96,84 @@ fn main() {
         print_error_and_exit(&format!("Failed to load configuration: {:#}", e))
     });
 
-    let rippy_art = r#"
-     █▀▄ █ █▀█ █▀█ █ █ █
-     █▀▄ █ █▀▀ █▀▀ █▄█ ▀
-     ▀ ▀ ▀ ▀   ▀    ▀  ▀
-    "#;
+    println!();
+    for line in [
+        "█▀▄ █ █▀█ █▀█ █ █ █",
+        "█▀▄ █ █▀▀ █▀▀ █▄█ ▀",
+        "▀ ▀ ▀ ▀   ▀    ▀  ▀",
+    ] {
+        println!("  {}", line.cyan().bold());
+    }
     println!(
-        "\n  {}\n{}",
-        rippy_art.cyan().bold(),
+        "  {}\n",
         format!("CDDA to FLAC ripper [v{}]", RIPPY_VERSION).dimmed()
     );
-    println!();
 
     let selected_device = config.effective_device(cli.device.as_deref());
-    let drive = match cdio::CdDrive::open_or_autodetect(selected_device) {
-        Ok(d) => d,
-        Err(e) => print_error_and_exit(&format!("{:#}", e)),
+    let drive_label = match selected_device {
+        Some(path) => format!("Opening {path} and reading disc TOC..."),
+        None => "Detecting CD drive and reading disc TOC...".to_string(),
     };
-    println!("  {} {}", "Reading from".dimmed(), drive.get_path());
+    let (drive_path, mut device, first_track, total_tracks, has_trailing_data, disc_info) =
+        ui::spinner::with_spinner(&drive_label, || -> Result<_> {
+            let drive = cdio::CdDrive::open_or_autodetect(selected_device)?;
+            let path = drive.get_path().to_string();
+            let mut dev = cdio::CdDevice::from_drive(drive);
+            let (first, total, trailing) = dev.audio_track_info()?;
+            let info = disc_id::compute(&mut dev, first, total, trailing)?;
+            Ok((path, dev, first, total, trailing, info))
+        })
+        .unwrap_or_else(|e| print_error_and_exit(&format!("{:#}", e)));
 
-    let mut device = cdio::CdDevice::from_drive(drive);
-    let (first_track, total_tracks, has_trailing_data) = match device.audio_track_info() {
-        Ok(info) => info,
-        Err(e) => print_error_and_exit(&format!("{:#}", e)),
+    let plural = if total_tracks == 1 { "" } else { "s" };
+    let extra = if has_trailing_data {
+        " · Enhanced CD"
+    } else {
+        ""
     };
-
     status_ok!(
-        "Drive ready — {} audio track{} detected",
+        "Drive ready — {} · {} audio track{} ({}){}",
+        drive_path.dimmed(),
         total_tracks.to_string().cyan().bold(),
-        if total_tracks == 1 { "" } else { "s" }
+        plural,
+        ui::summary::format_duration(disc_info.total_duration_secs).dimmed(),
+        extra.dimmed(),
     );
 
-    let disc_info =
-        match disc_id::compute(&mut device, first_track, total_tracks, has_trailing_data) {
-            Ok(info) => info,
-            Err(e) => print_error_and_exit(&format!("{:#}", e)),
-        };
-    println!("  ID: {}", disc_info.id.bold().dimmed());
-
-    let metadata = match musicbrainz::fetch_album_metadata(&disc_info.id) {
-        Ok(musicbrainz::LookupResult::Releases(albums)) => match select_album(albums) {
-            Ok(Some(meta)) => Some(meta),
-            Ok(None) => {
-                status!(
-                    "!",
-                    yellow,
-                    "No matching release found in MusicBrainz — continuing with default tags."
-                );
-                println!("  Submit this CD: {}", disc_info.submission_url.cyan());
-                println!();
-                None
+    let lookup = ui::spinner::with_spinner("Looking up disc on MusicBrainz...", || {
+        musicbrainz::fetch_album_metadata(&disc_info.id)
+    });
+    let metadata = match lookup {
+        Ok(musicbrainz::LookupResult::Releases(albums)) => {
+            if albums.len() == 1 {
+                status_ok!("MusicBrainz match found");
+            } else if albums.len() > 1 {
+                status_ok!("Found {} matching MusicBrainz releases", albums.len());
             }
-            Err(e) => print_error_and_exit(&format!("{:#}", e)),
-        },
+            match select_album(albums) {
+                Ok(Some(meta)) => Some(meta),
+                Ok(None) => {
+                    status!(
+                        "!",
+                        yellow,
+                        "No matching release found in MusicBrainz — continuing with default tags."
+                    );
+                    println!("  Submit this CD: {}", disc_info.submission_url.cyan());
+                    None
+                }
+                Err(e) => print_error_and_exit(&format!("{:#}", e)),
+            }
+        }
         Ok(musicbrainz::LookupResult::CdStub(stub)) => {
             status!(
                 "!",
                 yellow,
                 "Only a MusicBrainz CDStub was found (not a full release) — using basic tags."
             );
-            println!("  Add this CD to MusicBrainz: {}", disc_info.submission_url.cyan());
-            println!();
+            println!(
+                "  Add this CD to MusicBrainz: {}",
+                disc_info.submission_url.cyan()
+            );
             Some(stub)
         }
         Ok(musicbrainz::LookupResult::NotFound) => {
@@ -165,19 +182,20 @@ fn main() {
                 yellow,
                 "No matching release found in MusicBrainz — continuing with default tags."
             );
-            println!("  Add this CD to MusicBrainz: {}", disc_info.submission_url.cyan());
-            println!();
+            println!(
+                "  Add this CD to MusicBrainz: {}",
+                disc_info.submission_url.cyan()
+            );
             None
         }
         Err(e) => {
             status!("!", yellow, "{:#} — continuing with default tags.", e);
-            println!();
             None
         }
     };
 
     let summary = metadata.as_ref().cloned().unwrap_or_default();
-    ui::summary::print_disc_summary(&summary, total_tracks, &disc_info.id);
+    ui::summary::print_disc_summary(&summary, total_tracks, &disc_info, &config.base_path);
     println!();
 
     if !input::confirm("Ready to rip?").unwrap_or(false) {
@@ -218,15 +236,11 @@ fn select_album(albums: Vec<AlbumMetadata>) -> Result<Option<AlbumMetadata>> {
         1 => Ok(Some(albums.into_iter().next().unwrap())),
         _ => {
             println!();
-            println!("{}", "  Multiple releases found. Please select one:".bold());
             for (i, album) in albums.iter().enumerate() {
                 println!(
-                    "  {num} {title} ({country})\tBarcode: {barcode}\t{packaging}",
-                    num = format!("[{}]", i + 1).bold(),
-                    title = album.title.green(),
-                    country = album.country,
-                    barcode = album.barcode.dimmed(),
-                    packaging = album.packaging,
+                    "  {} {}",
+                    format!("[{}]", i + 1).cyan().bold(),
+                    ui::summary::format_release_option(album),
                 );
             }
             println!();

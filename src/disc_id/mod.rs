@@ -32,11 +32,16 @@ pub(crate) fn lead_out_offset(
     }
 }
 
-/// Computed MusicBrainz Disc ID along with its submission URL.
+/// CDDA audio frames per second (75 sectors = 1 second).
+const SECTORS_PER_SEC: i32 = 75;
+
+/// Computed MusicBrainz Disc ID along with its submission URL and TOC durations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscIdInfo {
     pub id: String,
     pub submission_url: String,
+    pub track_durations_secs: Vec<u32>,
+    pub total_duration_secs: u32,
 }
 
 /// Compute a MusicBrainz Disc ID and submission URL from raw TOC offsets.
@@ -102,7 +107,27 @@ pub(crate) fn compute_from_offsets(
         "https://musicbrainz.org/cdtoc/attach?id={id}&tracks={expected_tracks}&toc={toc}"
     );
 
-    Ok(DiscIdInfo { id, submission_url })
+    // Derive per-track and total audio durations (in seconds) from TOC offsets.
+    let track_durations_secs = (first_track..=last_track)
+        .map(|t| {
+            let start = offsets[t as usize];
+            let end = if t == last_track {
+                offsets[0]
+            } else {
+                offsets[t as usize + 1]
+            };
+            (end.saturating_sub(start).max(0) / SECTORS_PER_SEC) as u32
+        })
+        .collect();
+    let total_duration_secs =
+        (offsets[0].saturating_sub(offsets[first_track as usize]).max(0) / SECTORS_PER_SEC) as u32;
+
+    Ok(DiscIdInfo {
+        id,
+        submission_url,
+        track_durations_secs,
+        total_duration_secs,
+    })
 }
 
 /// Compute a MusicBrainz Disc ID and submission URL from the CD's TOC data.

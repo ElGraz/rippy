@@ -156,3 +156,11 @@ fn lead_out_offset_adjusts_for_multisession_and_checks_overflow() {
     assert!(super::lead_out_offset(i32::MAX, false).is_err());
     assert!(super::lead_out_offset(i32::MIN, true).is_err());
 }
+
+#[test]
+fn compute_from_offsets_derives_track_and_total_durations() {
+    // Track 1: 0..7500 (100s), Track 2: 7500..22500 (200s), total = 300s
+    let info = super::compute_from_offsets(1, 2, 22_499, &[0, 7_500], false).unwrap();
+    assert_eq!(info.track_durations_secs, vec![100, 200]);
+    assert_eq!(info.total_duration_secs, 300);
+}
