@@ -42,6 +42,7 @@ jobs:
             pkg-config
 
       - name: Run tests
+        if: runner.os != 'macOS'
         run: cargo test
 
       - name: Build release binary

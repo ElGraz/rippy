@@ -210,6 +210,7 @@ fn main() {
     if rip_metadata.disc_id.is_empty() {
         rip_metadata.disc_id.clone_from(&disc_info.id);
     }
+    let rip_start = std::time::Instant::now();
     match rip_tracks(
         &mut device,
         first_track,
@@ -217,11 +218,7 @@ fn main() {
         &rip_metadata,
         &config.base_path,
     ) {
-        Ok(()) => status_ok!(
-            "All {} track{} ripped successfully.",
-            total_tracks,
-            if total_tracks == 1 { "" } else { "s" }
-        ),
+        Ok(reports) => ui::summary::print_rip_summary(&reports, rip_start.elapsed()),
         Err(e) if e.downcast_ref::<ripper::UserInterrupted>().is_some() => {
             abort();
         }
@@ -251,17 +248,18 @@ fn select_album(albums: Vec<AlbumMetadata>) -> Result<Option<AlbumMetadata>> {
     }
 }
 
-/// Rip all tracks on the disc.
+/// Rip all tracks on the disc, returning per-track paranoia statistics.
 fn rip_tracks(
     device: &mut cdio::CdDevice,
     first_track: u32,
     total_tracks: u32,
     metadata: &AlbumMetadata,
     base_path: &std::path::Path,
-) -> Result<()> {
+) -> Result<Vec<ripper::TrackRipReport>> {
+    let mut reports = Vec::with_capacity(total_tracks as usize);
     for track_idx in first_track..first_track + total_tracks {
         let track_meta = TrackMetadata::from_album(track_idx, first_track, metadata);
-        ripper::rip_and_encode_track(
+        let stats = ripper::rip_and_encode_track(
             device,
             track_idx,
             total_tracks,
@@ -269,8 +267,13 @@ fn rip_tracks(
             metadata,
             base_path,
         )?;
+        reports.push(ripper::TrackRipReport {
+            number: track_meta.number,
+            title: track_meta.title,
+            stats,
+        });
     }
-    Ok(())
+    Ok(reports)
 }
 
 /// Print a bold red error message and exit with a non-zero status.

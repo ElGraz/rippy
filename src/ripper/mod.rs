@@ -89,12 +89,20 @@ fn glyph_for_code(code: u8) -> &'static str {
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-struct ParanoiaStats {
-    jitter_fixes: u32,
-    dropped_duped: u32,
-    skips: u32,
-    scratches: u32,
-    read_errors: u32,
+pub struct ParanoiaStats {
+    pub jitter_fixes: u32,
+    pub dropped_duped: u32,
+    pub skips: u32,
+    pub scratches: u32,
+    pub read_errors: u32,
+}
+
+/// Per-track ripping outcome used for the final post-rip summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackRipReport {
+    pub number: u32,
+    pub title: String,
+    pub stats: ParanoiaStats,
 }
 
 thread_local! {
@@ -130,7 +138,8 @@ impl ParanoiaStats {
         }
     }
 
-    fn has_issues(&self) -> bool {
+    #[must_use]
+    pub fn has_issues(&self) -> bool {
         self.jitter_fixes > 0
             || self.dropped_duped > 0
             || self.skips > 0
@@ -138,11 +147,29 @@ impl ParanoiaStats {
             || self.read_errors > 0
     }
 
-    fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         format!(
             "jitter fixes: {}, dropped/duped samples: {}, skips: {}, scratches: {}, read errors: {}",
             self.jitter_fixes, self.dropped_duped, self.skips, self.scratches, self.read_errors,
         )
+    }
+
+    /// Concise summary listing only non-zero issue counts.
+    #[must_use]
+    pub fn compact_summary(&self) -> String {
+        let items = [
+            (self.jitter_fixes, "jitter fix", "jitter fixes"),
+            (self.dropped_duped, "dropped/duped sample", "dropped/duped samples"),
+            (self.skips, "skip", "skips"),
+            (self.scratches, "scratch", "scratches"),
+            (self.read_errors, "read error", "read errors"),
+        ];
+        items
+            .into_iter()
+            .filter(|(n, _, _)| *n > 0)
+            .map(|(n, singular, plural)| format!("{n} {}", if n == 1 { singular } else { plural }))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -267,7 +294,7 @@ pub fn rip_and_encode_track(
     meta: &TrackMetadata,
     album: &AlbumMetadata,
     base_path: &std::path::Path,
-) -> Result<()> {
+) -> Result<ParanoiaStats> {
     use anyhow::Context;
 
     let output_path = build_save_path(base_path, meta, album);
@@ -372,7 +399,7 @@ pub fn rip_and_encode_track(
         progress::print_warning(&stats.summary());
     }
     progress::print_success();
-    Ok(())
+    Ok(stats)
 }
 
 #[cfg(test)]
@@ -552,12 +579,14 @@ mod tests {
         assert!(!stats.has_issues());
 
         stats.record(ParanoiaStatus::FixupAtom);
+        stats.record(ParanoiaStatus::FixupEdge);
         stats.record(ParanoiaStatus::ReadErr);
         assert!(stats.has_issues());
         assert_eq!(
             stats.summary(),
-            "jitter fixes: 1, dropped/duped samples: 0, skips: 0, scratches: 0, read errors: 1"
+            "jitter fixes: 2, dropped/duped samples: 0, skips: 0, scratches: 0, read errors: 1"
         );
+        assert_eq!(stats.compact_summary(), "2 jitter fixes, 1 read error");
     }
 
     #[test]
