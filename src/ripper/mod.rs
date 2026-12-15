@@ -146,15 +146,19 @@ impl ParanoiaStats {
 
 /// The FFI-visible callback. No user data is available, so it forwards into
 /// thread-local state for the current track's issue counters and live progress glyph.
-unsafe extern "C" fn read_cb(_sector: i64, raw_status: u32) {
-    if let Some(status) = ParanoiaStatus::from_raw(raw_status) {
+unsafe extern "C" fn read_cb(
+    _sector: std::ffi::c_long,
+    raw_status: libcdio_sys::paranoia_cb_mode_t,
+) {
+    let raw_u32 = raw_status as u32;
+    if let Some(status) = ParanoiaStatus::from_raw(raw_u32) {
         TRACK_STATS.with(|cell| {
             let mut stats = cell.get();
             stats.record(status);
             cell.set(stats);
         });
         if status.is_noteworthy() {
-            let code = (raw_status + 1) as u8;
+            let code = (raw_u32 + 1) as u8;
             ACTIVE_PROGRESS.with(|slot| {
                 if let Some(shared) = slot.borrow().as_ref() {
                     shared.set_glyph_code(code);

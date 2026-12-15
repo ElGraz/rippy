@@ -1,10 +1,10 @@
 # Rippy! [![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/ElGraz/rippy)](https://github.com/ElGraz/rippy/releases/latest)
 
-Fast, minimalist **Linux CLI audio CD to lossless FLAC ripper** written in Rust, with `libcdio`/`cdparanoia` error correction and automatic **MusicBrainz** metadata tagging.
+Fast, minimalist **Linux & macOS CLI audio CD to lossless FLAC ripper** written in Rust, with `libcdio`/`cdparanoia` error correction and automatic **MusicBrainz** metadata tagging.
 
 I like my physical media, but sometimes it is convenient to have a digital copy at hand.
 
-Current available software for Linux can be "too much" or "too old".
+Current available software for Linux and macOS can be "too much" or "too old".
 
 This should be easy — all you need is to glue together what's already available, the Unix way.
 
@@ -32,7 +32,7 @@ Here's an example:
   █▀▄ █ █▀█ █▀█ █ █ █
   █▀▄ █ █▀▀ █▀▀ █▄█ ▀
   ▀ ▀ ▀ ▀   ▀    ▀  ▀
-  CDDA to FLAC ripper [v0.7.0]
+  CDDA to FLAC ripper [v0.7.5]
 
 ✔ Drive ready — /dev/sr0 · 6 audio tracks (24:18)
 ✔ MusicBrainz match found
@@ -85,25 +85,36 @@ device = "/dev/sr0"
 
 CLI `-d` / `--device` always overrides `config.toml`.
 
+> **macOS note**: If Finder auto-mounts the audio CD and Rippy cannot open the drive, unmount the disc without ejecting first (`diskutil unmount /dev/diskN`).
+
 ## Installation
 
-### Pre-built Linux binaries
+### Pre-built binaries
 
-Download the latest `x86_64` tarball and `.sha256` checksum from [GitHub Releases](https://github.com/ElGraz/rippy/releases/latest), then make sure the `libcdio` runtime libraries are installed on your system.
+Download the latest tarball and `.sha256` checksum from [GitHub Releases](https://github.com/ElGraz/rippy/releases/latest):
 
-### System Dependencies
+- **Linux**: `rippy-linux-x86_64.tar.gz` and `rippy-linux-aarch64.tar.gz` (requires `libcdio` runtime libraries installed)
+- **macOS (Apple Silicon)**: `rippy-macos-aarch64.tar.gz` (statically linked with `libcdio`, no extra runtime dependencies)
 
-Rippy links against `libcdio` (with `cdda` and `paranoia` support):
+### System Dependencies (for building from source)
+
+On Linux, Rippy links against `libcdio` (with `cdda` and `paranoia` support):
 
 ```bash
 # Debian / Ubuntu
-sudo apt-get install libcdio-dev libcdio-cdda-dev libcdio-paranoia-dev libiso9660-dev libudf-dev pkg-config
+sudo apt-get install libcdio-dev libcdio-cdda-dev libcdio-paranoia-dev libclang-dev pkg-config
 
 # Fedora
-sudo dnf install libcdio-devel libcdio-paranoia-devel pkgconf-pkg-config
+sudo dnf install libcdio-devel libcdio-paranoia-devel clang-devel pkgconf-pkg-config
 
 # Arch Linux
-sudo pacman -S libcdio libcdio-paranoia pkgconf
+sudo pacman -S libcdio libcdio-paranoia clang pkgconf
+```
+
+On macOS, Xcode Command Line Tools are enough (`libcdio-sys` automatically builds `libcdio` statically if not found via Homebrew):
+
+```bash
+xcode-select --install
 ```
 
 ### Building from Source

@@ -2,7 +2,6 @@
 name = "rippy"
 version = "0.7.5"
 edition = "2024"
-build = "build.rs"
 
 [dependencies]
 anyhow = "1"
@@ -19,13 +18,3 @@ toml = "1"
 
 [dev-dependencies]
 serde_json = "1"
-
-[build-dependencies]
-system-deps = "10"
-
-[package.metadata.system-deps]
-libcdio = "2"
-libcdio_cdda = "2"
-libcdio_paranoia = "2"
-libiso9660 = "0"
-libudf = "0"
