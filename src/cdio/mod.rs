@@ -124,8 +124,10 @@ impl CdDevice {
             return Err(anyhow!("Failed to initialize the cdio paranoia engine."));
         }
 
-        // Full paranoia mode: overlap + verify + reconstruct
-        unsafe { cdio_paranoia_modeset(paranoia, 0xff) };
+        // Full paranoia (overlap + verify + repair) WITHOUT PARANOIA_MODE_NEVERSKIP (0x20),
+        // which would otherwise retry unreadable scratched sectors indefinitely.
+        const PARANOIA_MODE_FULL_SKIP: i32 = 0xff ^ 0x20;
+        unsafe { cdio_paranoia_modeset(paranoia, PARANOIA_MODE_FULL_SKIP) };
 
         self.paranoia = paranoia;
         self.is_open = true;
