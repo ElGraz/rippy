@@ -154,3 +154,40 @@ fn with_spinner_returns_closure_result() {
     let val = with_spinner("Testing...", || 42);
     assert_eq!(val, 42);
 }
+
+#[test]
+fn write_rip_summary_clean_and_with_issues() {
+    use super::summary::write_rip_summary;
+    use crate::ripper::{ParanoiaStats, TrackRipReport};
+    use std::time::Duration;
+
+    let clean = vec![
+        TrackRipReport {
+            number: 1,
+            title: "One".into(),
+            stats: ParanoiaStats::default(),
+        },
+        TrackRipReport {
+            number: 2,
+            title: "Two".into(),
+            stats: ParanoiaStats::default(),
+        },
+    ];
+    let mut buf = Vec::new();
+    write_rip_summary(&mut buf, &clean, Duration::from_secs(258)).unwrap();
+    let out = String::from_utf8(buf).unwrap();
+    assert!(out.contains("All 2 tracks ripped cleanly in 4:18."), "got:\n{out}");
+
+    let mut with_issues = clean;
+    with_issues[1].stats = ParanoiaStats {
+        jitter_fixes: 2,
+        scratches: 1,
+        ..Default::default()
+    };
+    let mut buf2 = Vec::new();
+    write_rip_summary(&mut buf2, &with_issues, Duration::from_secs(65)).unwrap();
+    let out2 = String::from_utf8(buf2).unwrap();
+    assert!(out2.contains("Ripped 2 tracks in 1:05 — 1 track had issues:"), "got:\n{out2}");
+    assert!(out2.contains("02.") && out2.contains("Two") && out2.contains("2 jitter fixes, 1 scratch"), "got:\n{out2}");
+    assert!(!out2.contains("One"), "clean track should not be listed in issues:\n{out2}");
+}

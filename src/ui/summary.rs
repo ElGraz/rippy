@@ -1,10 +1,12 @@
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use owo_colors::OwoColorize;
 
 use crate::disc_id::DiscIdInfo;
 use crate::models::AlbumMetadata;
+use crate::ripper::TrackRipReport;
 
 const RULE_WIDTH: usize = 54;
 
@@ -238,4 +240,51 @@ fn write_track_line<W: Write>(
 
 fn write_row<W: Write>(w: &mut W, label: &str, value: &str) -> io::Result<()> {
     writeln!(w, "  {}  {:<8} {value}", "│".cyan().bold(), label.dimmed())
+}
+
+pub fn print_rip_summary(reports: &[TrackRipReport], elapsed: Duration) {
+    let _ = write_rip_summary(&mut io::stdout(), reports, elapsed);
+}
+
+pub(crate) fn write_rip_summary<W: Write>(
+    w: &mut W,
+    reports: &[TrackRipReport],
+    elapsed: Duration,
+) -> io::Result<()> {
+    let total = reports.len();
+    let track_word = if total == 1 { "track" } else { "tracks" };
+    let time = format_duration(elapsed.as_secs().min(u32::MAX as u64) as u32);
+    let issues: Vec<&TrackRipReport> = reports.iter().filter(|r| r.stats.has_issues()).collect();
+
+    if issues.is_empty() {
+        writeln!(
+            w,
+            "{} {}",
+            "✔".green().bold(),
+            format!("All {total} {track_word} ripped cleanly in {time}.").bold()
+        )
+    } else {
+        let issue_word = if issues.len() == 1 { "track" } else { "tracks" };
+        writeln!(
+            w,
+            "{} {}",
+            "!".yellow().bold(),
+            format!(
+                "Ripped {total} {track_word} in {time} — {} {issue_word} had issues:",
+                issues.len()
+            )
+            .bold()
+        )?;
+        for r in issues {
+            writeln!(
+                w,
+                "  {} {} {} {}",
+                format!("{:>02}.", r.number).dimmed(),
+                r.title,
+                "—".dimmed(),
+                r.stats.compact_summary().yellow()
+            )?;
+        }
+        Ok(())
+    }
 }
