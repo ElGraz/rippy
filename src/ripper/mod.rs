@@ -2,8 +2,10 @@ use anyhow::{Result, anyhow};
 use flac_codec::encode::{FlacSampleWriter, Options};
 use libcdio_sys::{cdio_paranoia_read_limited, cdio_paranoia_seek};
 use std::cell::{Cell, RefCell};
-use std::io::{self, BufRead, Write};
-use std::sync::Arc;
+use std::io::{self, BufRead, Seek, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 
 use crate::cdio::CdDevice;
 use crate::models::AlbumMetadata;
@@ -15,6 +17,8 @@ use crate::utils::signal;
 use owo_colors::OwoColorize;
 
 const SAMPLES_PER_SECTOR: usize = 1176;
+const SECTORS_PER_CHUNK: usize = 8;
+const PIPELINE_DEPTH: usize = 16;
 const MAX_READ_RETRIES: i32 = 20;
 const SEEK_SET: i32 = 0;
 
@@ -285,6 +289,74 @@ fn confirm_interrupt<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> io
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
+/// Pipelines CDDA sector reads with background FLAC encoding over a bounded channel.
+/// Uses `thread::scope` so the worker is guaranteed to be joined before returning, and
+/// cancels immediately on abort/error without draining queued chunks or finalizing.
+fn encode_pipelined<W: Write + Seek + Send>(
+    mut encoder: FlacSampleWriter<W>,
+    track_num: u32,
+    produce: impl FnOnce(&mut dyn FnMut(&[i16]) -> Result<()>) -> Result<()>,
+) -> Result<()> {
+    let chunk_cap = SAMPLES_PER_SECTOR * SECTORS_PER_CHUNK;
+    let cancel = AtomicBool::new(false);
+
+    thread::scope(|s| -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel::<Vec<i16>>(PIPELINE_DEPTH);
+        let worker = s.spawn(|| -> Result<()> {
+            let mut i32_buf = Vec::with_capacity(chunk_cap);
+            for chunk in rx {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                i32_buf.clear();
+                i32_buf.extend(chunk.into_iter().map(i32::from));
+                encoder.write(&i32_buf).map_err(|e| {
+                    anyhow!("FLAC encoding failed on track {}: {:?}", track_num, e)
+                })?;
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                encoder.finalize().map_err(|e| {
+                    anyhow!("Failed to finalize FLAC for track {}: {:?}", track_num, e)
+                })?;
+            }
+            Ok(())
+        });
+
+        let mut chunk = Vec::with_capacity(chunk_cap);
+        let mut send_failed = false;
+        let mut push = |samples: &[i16]| -> Result<()> {
+            chunk.extend_from_slice(samples);
+            if chunk.len() >= chunk_cap {
+                let batch = std::mem::replace(&mut chunk, Vec::with_capacity(chunk_cap));
+                if tx.send(batch).is_err() {
+                    send_failed = true;
+                    return Err(anyhow!("FLAC encoder exited early on track {track_num}"));
+                }
+            }
+            Ok(())
+        };
+
+        let read_res = produce(&mut push);
+        if read_res.is_ok() && !chunk.is_empty() && tx.send(chunk).is_err() {
+            send_failed = true;
+        }
+        if read_res.is_err() && !send_failed {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        drop(tx);
+
+        let enc_res = worker
+            .join()
+            .map_err(|_| anyhow!("FLAC encoder thread panicked on track {track_num}"))?;
+
+        if send_failed {
+            return enc_res.and(read_res);
+        }
+        read_res?;
+        enc_res
+    })
+}
+
 // --- rip_and_encode_track -------------------------------------------------
 
 pub fn rip_and_encode_track(
@@ -336,60 +408,52 @@ pub fn rip_and_encode_track(
         })?;
         let writer = std::io::BufWriter::new(file);
         let options = Options::best().comment(comments);
-        let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
+        let encoder = FlacSampleWriter::new_cdda(writer, options, None)
             .map_err(|e| anyhow!("Failed to build FLAC encoder for track {}: {:?}", meta.number, e))?;
 
         let progress_bar = ProgressBar::start(start_sector, total_sectors, glyph_for_code);
         let _progress_guard = ActiveProgressGuard::new(progress_bar.shared());
 
-        let mut current_sector = start_sector;
-        let mut i32_samples: Vec<i32> = Vec::with_capacity(SAMPLES_PER_SECTOR);
-
-        while current_sector <= end_sector {
-            if signal::is_interrupted() {
-                progress_bar.set_paused(true);
-                let mut stdin = io::stdin().lock();
-                let mut stdout = io::stdout().lock();
-                if confirm_interrupt(&mut stdin, &mut stdout)? {
-                    return Err(UserInterrupted.into());
+        encode_pipelined(encoder, meta.number, |push_sector| {
+            let mut current_sector = start_sector;
+            while current_sector <= end_sector {
+                if signal::is_interrupted() {
+                    progress_bar.set_paused(true);
+                    let mut stdin = io::stdin().lock();
+                    let mut stdout = io::stdout().lock();
+                    if confirm_interrupt(&mut stdin, &mut stdout)? {
+                        return Err(UserInterrupted.into());
+                    }
+                    signal::reset();
+                    progress_bar.set_paused(false);
                 }
-                signal::reset();
-                progress_bar.set_paused(false);
+
+                let sector_raw_ptr = unsafe {
+                    cdio_paranoia_read_limited(
+                        device.paranoia_ptr(),
+                        Some(read_cb),
+                        MAX_READ_RETRIES,
+                    )
+                };
+                if sector_raw_ptr.is_null() {
+                    return Err(anyhow!(
+                        "Read error on track {} at sector {}.",
+                        meta.number,
+                        current_sector
+                    ));
+                }
+                let sector_samples: &[i16] = unsafe {
+                    std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR)
+                };
+
+                progress_bar.set_sector(current_sector);
+                push_sector(sector_samples)?;
+
+                current_sector += 1;
             }
+            Ok(())
+        })?;
 
-            let sector_raw_ptr = unsafe {
-                cdio_paranoia_read_limited(device.paranoia_ptr(), Some(read_cb), MAX_READ_RETRIES)
-            };
-            if sector_raw_ptr.is_null() {
-                return Err(anyhow!(
-                    "Read error on track {} at sector {}.",
-                    meta.number,
-                    current_sector
-                ));
-            }
-            let sector_samples: &[i16] = unsafe {
-                std::slice::from_raw_parts(sector_raw_ptr as *const i16, SAMPLES_PER_SECTOR)
-            };
-
-            progress_bar.set_sector(current_sector);
-
-            i32_samples.clear();
-            i32_samples.extend(sector_samples.iter().map(|&s| s as i32));
-            encoder.write(&i32_samples).map_err(|e| {
-                anyhow!(
-                    "FLAC encoding failed on track {} at sector {}: {:?}",
-                    meta.number,
-                    current_sector,
-                    e
-                )
-            })?;
-
-            current_sector += 1;
-        }
-
-        encoder
-            .finalize()
-            .map_err(|e| anyhow!("Failed to finalize FLAC for track {}: {:?}", meta.number, e))?;
         progress_bar.finish();
         Ok(())
     })?;
@@ -650,5 +714,39 @@ mod tests {
         assert!(!confirm_interrupt(&mut io::Cursor::new("n\n"), &mut Vec::new()).unwrap());
         assert!(!confirm_interrupt(&mut io::Cursor::new("\n"), &mut Vec::new()).unwrap());
         assert!(confirm_interrupt(&mut io::Cursor::new(""), &mut Vec::new()).unwrap()); // EOF
+    }
+
+    #[test]
+    fn encode_pipelined_encodes_chunks_and_tail_to_valid_flac() {
+        let mut buf = Vec::new();
+        let encoder =
+            FlacSampleWriter::new_cdda(io::Cursor::new(&mut buf), Options::fast(), None).unwrap();
+
+        let sector = vec![1000i16; SAMPLES_PER_SECTOR];
+        // 11 sectors = 1 full 8-sector chunk + 3-sector tail
+        encode_pipelined(encoder, 1, |push| {
+            for _ in 0..11 {
+                push(&sector)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(buf.starts_with(b"fLaC"), "expected valid FLAC magic header");
+        assert!(buf.len() > 64, "expected non-empty FLAC payload");
+    }
+
+    #[test]
+    fn encode_pipelined_cancels_cleanly_on_abort() {
+        let mut buf = Vec::new();
+        let encoder =
+            FlacSampleWriter::new_cdda(io::Cursor::new(&mut buf), Options::fast(), None).unwrap();
+
+        let err = encode_pipelined(encoder, 1, |push| {
+            push(&vec![0i16; SAMPLES_PER_SECTOR])?;
+            Err(UserInterrupted.into())
+        })
+        .unwrap_err();
+        assert!(err.downcast_ref::<UserInterrupted>().is_some());
     }
 }
