@@ -12,22 +12,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-linux-x86_64:
-    name: Build Linux x86_64
-    runs-on: ubuntu-24.04
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
+          - os: macos-latest
+            target: macos-aarch64
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update --fix-missing
           sudo apt-get install -y \
             libcdio-dev \
             libcdio-cdda-dev \
             libcdio-paranoia-dev \
-            libiso9660-dev \
-            libudf-dev \
+            libclang-dev \
             pkg-config
 
       - name: Run tests
@@ -38,15 +49,20 @@ jobs:
 
       - name: Package artifact
         run: |
-          tar -C target/release -czf rippy-linux-x86_64.tar.gz rippy
-          sha256sum rippy-linux-x86_64.tar.gz > rippy-linux-x86_64.tar.gz.sha256
+          ARCHIVE="rippy-${{ matrix.target }}.tar.gz"
+          tar -C target/release -czf "$ARCHIVE" rippy
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          else
+            shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+          fi
 
       - name: Upload release assets
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            rippy-linux-x86_64.tar.gz
-            rippy-linux-x86_64.tar.gz.sha256
+            rippy-${{ matrix.target }}.tar.gz
+            rippy-${{ matrix.target }}.tar.gz.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

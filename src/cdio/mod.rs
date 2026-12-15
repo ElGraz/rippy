@@ -105,9 +105,15 @@ impl CdDevice {
         if open_result != 0 {
             unsafe { cdio_cddap_close(self.drive) };
             self.drive = std::ptr::null_mut();
+            let hint = if cfg!(target_os = "macos") {
+                " On macOS, if Finder mounted the CD, try `diskutil unmount <device>` (without ejecting) first."
+            } else {
+                ""
+            };
             return Err(anyhow!(
-                "Could not open drive for CD-DA (error {}). Is a CD-DA disc inserted?",
-                open_result
+                "Could not open drive for CD-DA (error {}). Is a CD-DA disc inserted?{}",
+                open_result,
+                hint
             ));
         }
 
