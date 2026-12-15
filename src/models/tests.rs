@@ -176,12 +176,12 @@ fn from_album_handles_non_one_first_track_and_empty_track_artist() {
     };
 
     let t2 = TrackMetadata::from_album(2, 2, &album);
-    assert_eq!(t2.number, 2);
+    assert_eq!(t2.number, 1); // 1-based audio track number
     assert_eq!(t2.title, "First Audio");
     assert_eq!(t2.artist, "Album Artist"); // empty override ignored
 
     let t3 = TrackMetadata::from_album(3, 2, &album);
-    assert_eq!(t3.number, 3);
+    assert_eq!(t3.number, 2);
     assert_eq!(t3.title, "Second Audio");
     assert_eq!(t3.artist, "Guest");
 }

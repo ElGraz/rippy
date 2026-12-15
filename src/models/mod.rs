@@ -49,11 +49,12 @@ impl TrackMetadata {
     /// Create a track metadata entry from album info, filling in per-track overrides.
     pub fn from_album(track_idx: u32, first_track: u32, album: &AlbumMetadata) -> Self {
         let offset = (track_idx - first_track) as usize;
+        let audio_num = (offset as u32) + 1;
         let (title, track_id) = album
             .tracks
             .get(offset)
             .cloned()
-            .unwrap_or_else(|| (format!("Track {}", track_idx), String::new()));
+            .unwrap_or_else(|| (format!("Track {}", audio_num), String::new()));
 
         let artist = album
             .track_artists
@@ -85,7 +86,7 @@ impl TrackMetadata {
             .unwrap_or_default();
 
         Self {
-            number: track_idx,
+            number: audio_num,
             title,
             artist,
             artist_sort,

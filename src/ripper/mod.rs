@@ -1,8 +1,8 @@
 use anyhow::{Result, anyhow};
 use flac_codec::encode::{FlacSampleWriter, Options};
-use libcdio_sys::{cdio_paranoia_read, cdio_paranoia_seek};
+use libcdio_sys::{cdio_paranoia_read_limited, cdio_paranoia_seek};
 use std::cell::{Cell, RefCell};
-use std::io::Write;
+use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
 use crate::cdio::CdDevice;
@@ -15,6 +15,8 @@ use crate::utils::signal;
 use owo_colors::OwoColorize;
 
 const SAMPLES_PER_SECTOR: usize = 1176;
+const MAX_READ_RETRIES: i32 = 20;
+const SEEK_SET: i32 = 0;
 
 /// Mirrors `paranoia_cb_mode_t` from cdio_paranoia.h.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,11 +241,28 @@ fn write_atomically(
     }
 }
 
+/// Prompts the user to confirm aborting on Ctrl+C, clearing the active progress line first.
+/// Returns `Ok(true)` on `y`/`yes` or EOF (closed stdin), `Ok(false)` otherwise.
+fn confirm_interrupt<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<bool> {
+    write!(
+        writer,
+        "\r\x1b[2K  {} ",
+        "Do you want to stop the rip process and quit? [y/N]".bold()
+    )?;
+    writer.flush()?;
+    let mut answer = String::new();
+    let bytes = reader.read_line(&mut answer)?;
+    if bytes == 0 {
+        return Ok(true);
+    }
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
 // --- rip_and_encode_track -------------------------------------------------
 
 pub fn rip_and_encode_track(
     device: &mut CdDevice,
-    track_num: u32,
+    cd_track: u32,
     total_tracks: u32,
     meta: &TrackMetadata,
     album: &AlbumMetadata,
@@ -257,24 +276,25 @@ pub fn rip_and_encode_track(
             format!("Failed to create output directory '{}'", parent.display())
         })?;
     }
-    progress::print_track_header(track_num, total_tracks, &meta.title, &output_path);
+    progress::print_track_header(meta.number, total_tracks, &meta.title, &output_path);
 
-    let start_sector = device.track_first_sector(track_num as u8)?;
-    let end_sector = device.track_last_sector(track_num as u8)?;
+    let start_sector = device.track_first_sector(cd_track as u8)?;
+    let end_sector = device.track_last_sector(cd_track as u8)?;
     if end_sector < start_sector {
         return Err(anyhow!(
-            "Invalid sector range for track {}: start={}, end={}",
-            track_num,
+            "Invalid sector range for track {} (CD track {}): start={}, end={}",
+            meta.number,
+            cd_track,
             start_sector,
             end_sector
         ));
     }
-    let seek_res = unsafe { cdio_paranoia_seek(device.paranoia_ptr(), start_sector, 0) };
+    let seek_res = unsafe { cdio_paranoia_seek(device.paranoia_ptr(), start_sector, SEEK_SET) };
     if seek_res < 0 {
         return Err(anyhow!(
             "Failed to seek to sector {} for track {} (libcdio error {}).",
             start_sector,
-            track_num,
+            meta.number,
             seek_res
         ));
     }
@@ -290,7 +310,7 @@ pub fn rip_and_encode_track(
         let writer = std::io::BufWriter::new(file);
         let options = Options::best().comment(comments);
         let mut encoder = FlacSampleWriter::new_cdda(writer, options, None)
-            .map_err(|e| anyhow!("Failed to build FLAC encoder for track {}: {:?}", track_num, e))?;
+            .map_err(|e| anyhow!("Failed to build FLAC encoder for track {}: {:?}", meta.number, e))?;
 
         let progress_bar = ProgressBar::start(start_sector, total_sectors, glyph_for_code);
         let _progress_guard = ActiveProgressGuard::new(progress_bar.shared());
@@ -301,26 +321,22 @@ pub fn rip_and_encode_track(
         while current_sector <= end_sector {
             if signal::is_interrupted() {
                 progress_bar.set_paused(true);
-                print!(
-                    "\r  {}",
-                    "Do you want to stop the rip process and quit? [y/N]".bold()
-                );
-                std::io::stdout().flush()?;
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                let mut stdin = io::stdin().lock();
+                let mut stdout = io::stdout().lock();
+                if confirm_interrupt(&mut stdin, &mut stdout)? {
                     return Err(UserInterrupted.into());
                 }
                 signal::reset();
                 progress_bar.set_paused(false);
             }
 
-            let sector_raw_ptr =
-                unsafe { cdio_paranoia_read(device.paranoia_ptr(), Some(read_cb)) };
+            let sector_raw_ptr = unsafe {
+                cdio_paranoia_read_limited(device.paranoia_ptr(), Some(read_cb), MAX_READ_RETRIES)
+            };
             if sector_raw_ptr.is_null() {
                 return Err(anyhow!(
                     "Read error on track {} at sector {}.",
-                    track_num,
+                    meta.number,
                     current_sector
                 ));
             }
@@ -335,7 +351,7 @@ pub fn rip_and_encode_track(
             encoder.write(&i32_samples).map_err(|e| {
                 anyhow!(
                     "FLAC encoding failed on track {} at sector {}: {:?}",
-                    track_num,
+                    meta.number,
                     current_sector,
                     e
                 )
@@ -346,7 +362,7 @@ pub fn rip_and_encode_track(
 
         encoder
             .finalize()
-            .map_err(|e| anyhow!("Failed to finalize FLAC for track {}: {:?}", track_num, e))?;
+            .map_err(|e| anyhow!("Failed to finalize FLAC for track {}: {:?}", meta.number, e))?;
         progress_bar.finish();
         Ok(())
     })?;
@@ -592,5 +608,18 @@ mod tests {
         let msg = format!("{:#}", err);
         assert!(msg.contains("track.flac.part"), "missing part path: {msg}");
         assert!(msg.contains("track.flac"), "missing dest path: {msg}");
+    }
+
+    #[test]
+    fn confirm_interrupt_clears_line_and_handles_yes_no_eof() {
+        let mut out = Vec::new();
+        assert!(confirm_interrupt(&mut io::Cursor::new("y\n"), &mut out).unwrap());
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.starts_with("\r\x1b[2K"));
+
+        assert!(confirm_interrupt(&mut io::Cursor::new("YES\n"), &mut Vec::new()).unwrap());
+        assert!(!confirm_interrupt(&mut io::Cursor::new("n\n"), &mut Vec::new()).unwrap());
+        assert!(!confirm_interrupt(&mut io::Cursor::new("\n"), &mut Vec::new()).unwrap());
+        assert!(confirm_interrupt(&mut io::Cursor::new(""), &mut Vec::new()).unwrap()); // EOF
     }
 }
