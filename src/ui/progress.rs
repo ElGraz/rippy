@@ -70,8 +70,8 @@ pub(crate) fn format_speed_and_eta(done: u64, total: u64, elapsed: Duration) -> 
     let eta_secs = (remaining as f64 / sectors_per_sec).ceil() as u64;
     format!(
         "  {}  {}",
-        format!("{:.1}x", speed_x).dimmed(),
-        format!("ETA {}:{:02}", eta_secs / 60, eta_secs % 60).dimmed()
+        format!("{:>5.1}x", speed_x).dimmed(),
+        format!("ETA {:02}:{:02}", eta_secs / 60, eta_secs % 60).dimmed()
     )
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn format_progress(
     let speed_eta = format_speed_and_eta(done, total, elapsed);
 
     Some(format!(
-        "\r\x1b[2K  {} {} {} [{}]{}",
+        "\r  {} {} {} [{}]{}\x1b[K",
         spinner,
         status,
         bar,
@@ -119,9 +119,27 @@ pub struct ProgressShared {
 }
 
 impl ProgressShared {
+    /// Monotonically advances the displayed sector (clamped to the track range),
+    /// so `read_cb` overlap/retry re-reads never make the bar move backwards.
+    pub fn advance_sector(&self, sector: i32) {
+        if self.total_sectors == 0 {
+            return;
+        }
+        let end_sector = self
+            .start_sector
+            .saturating_add(i32::try_from(self.total_sectors - 1).unwrap_or(i32::MAX));
+        let clamped = sector.clamp(self.start_sector, end_sector);
+        self.current_sector.fetch_max(clamped, Ordering::Relaxed);
+    }
+
     /// Updates the latest completed sector.
     pub fn set_sector(&self, sector: i32) {
-        self.current_sector.store(sector, Ordering::Relaxed);
+        self.advance_sector(sector);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_sector(&self) -> i32 {
+        self.current_sector.load(Ordering::Relaxed)
     }
 
     /// Records a noteworthy paranoia status code (1-based) so the UI thread
@@ -310,10 +328,11 @@ mod tests {
         assert!(start.contains('◜'));
 
         let mid = format_progress(49, 0, 100, "🔧", 1, Duration::from_secs(2)).unwrap();
+        assert!(mid.starts_with("\r  ") && mid.ends_with("\x1b[K"));
         assert!(mid.contains("50%"));
         assert!(mid.contains('◝'));
         assert!(mid.contains("🔧"));
-        assert!(mid.contains("ETA 0:02"));
+        assert!(mid.contains("ETA 00:02"));
 
         let end = format_progress(4, 0, 5, " ", 2, Duration::from_secs(1)).unwrap();
         assert!(end.contains("100%"));
@@ -343,11 +362,34 @@ mod tests {
         // 750 sectors in 1.0s = 10.0x CDDA; 750 remaining = 1s ETA
         let s = strip_ansi(&format_speed_and_eta(750, 1500, Duration::from_secs(1)));
         assert!(s.contains("10.0x"), "unexpected speed string: {s}");
-        assert!(s.contains("ETA 0:01"), "unexpected ETA string: {s}");
+        assert!(s.contains("ETA 00:01"), "unexpected ETA string: {s}");
 
         // Too early or zero done omits speed/ETA
         assert!(format_speed_and_eta(0, 1000, Duration::from_secs(1)).is_empty());
         assert!(format_speed_and_eta(10, 1000, Duration::from_millis(10)).is_empty());
+    }
+
+    #[test]
+    fn advance_sector_is_monotonic_and_clamped() {
+        fn lookup(_: u8) -> &'static str {
+            "💿"
+        }
+        let bar = ProgressBar::start(100, 50, lookup); // valid range: 100..=149
+        let shared = bar.shared();
+
+        shared.advance_sector(50); // below start -> clamps to 100
+        assert_eq!(shared.current_sector.load(Ordering::Relaxed), 100);
+
+        shared.advance_sector(125);
+        assert_eq!(shared.current_sector.load(Ordering::Relaxed), 125);
+
+        shared.advance_sector(110); // overlap re-read behind -> must not move backwards
+        assert_eq!(shared.current_sector.load(Ordering::Relaxed), 125);
+
+        shared.advance_sector(999); // past end -> clamps to 149
+        assert_eq!(shared.current_sector.load(Ordering::Relaxed), 149);
+
+        bar.finish();
     }
 
     #[test]

@@ -178,27 +178,35 @@ impl ParanoiaStats {
 }
 
 /// The FFI-visible callback. No user data is available, so it forwards into
-/// thread-local state for the current track's issue counters and live progress glyph.
+/// thread-local state for the current track's issue counters, live sector progress,
+/// and paranoia status glyph.
 unsafe extern "C" fn read_cb(
-    _sector: std::ffi::c_long,
+    inpos: std::ffi::c_long,
     raw_status: libcdio_sys::paranoia_cb_mode_t,
 ) {
     let raw_u32 = raw_status as u32;
-    if let Some(status) = ParanoiaStatus::from_raw(raw_u32) {
-        TRACK_STATS.with(|cell| {
-            let mut stats = cell.get();
-            stats.record(status);
-            cell.set(stats);
-        });
-        if status.is_noteworthy() {
-            let code = (raw_u32 + 1) as u8;
-            ACTIVE_PROGRESS.with(|slot| {
-                if let Some(shared) = slot.borrow().as_ref() {
-                    shared.set_glyph_code(code);
-                }
-            });
+    let Some(status) = ParanoiaStatus::from_raw(raw_u32) else {
+        return;
+    };
+    TRACK_STATS.with(|cell| {
+        let mut stats = cell.get();
+        stats.record(status);
+        cell.set(stats);
+    });
+    ACTIVE_PROGRESS.with(|slot| {
+        let slot = slot.borrow();
+        let Some(shared) = slot.as_ref() else {
+            return;
+        };
+        if matches!(status, ParanoiaStatus::Read | ParanoiaStatus::Verify)
+            && let Ok(sector) = i32::try_from(inpos / SAMPLES_PER_SECTOR as std::ffi::c_long)
+        {
+            shared.advance_sector(sector);
         }
-    }
+        if status.is_noteworthy() {
+            shared.set_glyph_code((raw_u32 + 1) as u8);
+        }
+    });
 }
 
 // --- build_save_path ------------------------------------------------------
@@ -748,5 +756,28 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.downcast_ref::<UserInterrupted>().is_some());
+    }
+
+    #[test]
+    fn read_cb_advances_progress_sector_monotonically() {
+        let bar = ProgressBar::start(100, 100, glyph_for_code);
+        let shared = bar.shared();
+        let _guard = ActiveProgressGuard::new(Arc::clone(&shared));
+
+        unsafe {
+            // PARANOIA_CB_READ (0) at sector 125 -> inpos = 125 * 1176
+            read_cb(125 * SAMPLES_PER_SECTOR as std::ffi::c_long, 0);
+            assert_eq!(shared.current_sector(), 125);
+
+            // PARANOIA_CB_VERIFY (1) at earlier sector 115 -> must not regress
+            read_cb(115 * SAMPLES_PER_SECTOR as std::ffi::c_long, 1);
+            assert_eq!(shared.current_sector(), 125);
+
+            // PARANOIA_CB_VERIFY (1) at sector 150 -> advances
+            read_cb(150 * SAMPLES_PER_SECTOR as std::ffi::c_long, 1);
+            assert_eq!(shared.current_sector(), 150);
+        }
+
+        bar.finish();
     }
 }
