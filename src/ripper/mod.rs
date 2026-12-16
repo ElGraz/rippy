@@ -234,6 +234,23 @@ pub fn build_save_path(
     ))
 }
 
+/// Returns the target `.flac` paths for this disc that already exist on disk.
+#[must_use]
+pub fn find_existing_targets(
+    first_track: u32,
+    total_tracks: u32,
+    album: &AlbumMetadata,
+    base_path: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
+    (first_track..first_track + total_tracks)
+        .map(|track_idx| {
+            let meta = TrackMetadata::from_album(track_idx, first_track, album);
+            build_save_path(base_path, &meta, album)
+        })
+        .filter(|p| p.exists())
+        .collect()
+}
+
 /// Typed error returned when the user confirms aborting via Ctrl+C.
 #[derive(Debug)]
 pub struct UserInterrupted;
@@ -779,5 +796,38 @@ mod tests {
         }
 
         bar.finish();
+    }
+
+    #[test]
+    fn find_existing_targets_detects_existing_flacs() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "rippy_existing_targets_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let album = AlbumMetadata {
+            title: "My Album".into(),
+            artist: "My Artist".into(),
+            tracks: vec![
+                ("First".into(), "rec-1".into()),
+                ("Second".into(), "rec-2".into()),
+            ],
+            ..Default::default()
+        };
+
+        // Nothing exists yet
+        assert!(find_existing_targets(1, 2, &album, &tmp_dir).is_empty());
+
+        // Create only track 2's target file (also test non-1 first_track Mixed-Mode CD)
+        let t2_meta = TrackMetadata::from_album(3, 2, &album);
+        let t2_path = build_save_path(&tmp_dir, &t2_meta, &album);
+        std::fs::create_dir_all(t2_path.parent().unwrap()).unwrap();
+        std::fs::write(&t2_path, b"existing").unwrap();
+
+        let found = find_existing_targets(2, 2, &album, &tmp_dir);
+        assert_eq!(found, vec![t2_path]);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

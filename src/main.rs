@@ -194,11 +194,52 @@ fn main() {
         }
     };
 
-    let summary = metadata.as_ref().cloned().unwrap_or_default();
-    ui::summary::print_disc_summary(&summary, total_tracks, &disc_info, &config.base_path);
+    let mut rip_metadata = metadata.unwrap_or_default();
+    if rip_metadata.disc_id.is_empty() {
+        rip_metadata.disc_id.clone_from(&disc_info.id);
+    }
+
+    ui::summary::print_disc_summary(&rip_metadata, total_tracks, &disc_info, &config.base_path);
     println!();
 
-    if !input::confirm("Ready to rip?").unwrap_or(false) {
+    let existing = ripper::find_existing_targets(
+        first_track,
+        total_tracks,
+        &rip_metadata,
+        &config.base_path,
+    );
+    let prompt = if existing.is_empty() {
+        "Ready to rip?"
+    } else {
+        let dir = existing[0]
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let file_word = if existing.len() == 1 { "file" } else { "files" };
+        status!(
+            "!",
+            yellow,
+            "{} target {file_word} already exist in {}:",
+            existing.len(),
+            dir
+        );
+        const MAX_LISTED: usize = 5;
+        for path in existing.iter().take(MAX_LISTED) {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                println!("    {}", name.dimmed());
+            }
+        }
+        if existing.len() > MAX_LISTED {
+            println!(
+                "    {}",
+                format!("... and {} more", existing.len() - MAX_LISTED).dimmed()
+            );
+        }
+        println!();
+        "Overwrite existing files and rip?"
+    };
+
+    if !input::confirm(prompt).unwrap_or(false) {
         abort();
     }
     println!();
@@ -206,10 +247,6 @@ fn main() {
     // Initialize Ctrl+C handler before starting the long-running rip process.
     utils::signal::init_handler();
 
-    let mut rip_metadata = metadata.unwrap_or_default();
-    if rip_metadata.disc_id.is_empty() {
-        rip_metadata.disc_id.clone_from(&disc_info.id);
-    }
     let rip_start = std::time::Instant::now();
     match rip_tracks(
         &mut device,
