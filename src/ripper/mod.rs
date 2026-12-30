@@ -13,7 +13,7 @@ use crate::models::TrackMetadata;
 use crate::tags;
 use crate::ui::input;
 use crate::ui::progress::{self, ProgressBar, ProgressShared};
-use crate::utils::path;
+use crate::utils::naming::{self, NamingPatterns};
 use crate::utils::signal;
 
 const SAMPLES_PER_SECTOR: usize = 1176;
@@ -213,27 +213,15 @@ unsafe extern "C" fn read_cb(
 
 // --- build_save_path ------------------------------------------------------
 
-/// Build the save directory and filename for a track from its metadata.
-/// Uses the album artist for the directory so compilation albums stay grouped
-/// under a single folder.
+/// Build the save directory and filename for a track from its metadata and naming patterns.
 #[must_use]
 pub fn build_save_path(
     base_path: &std::path::Path,
     meta: &TrackMetadata,
     album: &AlbumMetadata,
+    patterns: &NamingPatterns,
 ) -> std::path::PathBuf {
-    let mut dir = base_path
-        .join(path::sanitize(&album.artist))
-        .join(path::sanitize(&album.title));
-    if album.disc_count > 1 {
-        dir = dir.join(format!("Disc_{}", album.disc_number));
-    }
-
-    dir.join(format!(
-        "{:02} - {}.flac",
-        meta.number,
-        path::sanitize(&meta.title)
-    ))
+    naming::render_save_path(base_path, meta, album, patterns)
 }
 
 /// Returns the target `.flac` paths for this disc that already exist on disk.
@@ -243,11 +231,12 @@ pub fn find_existing_targets(
     total_tracks: u32,
     album: &AlbumMetadata,
     base_path: &std::path::Path,
+    patterns: &NamingPatterns,
 ) -> Vec<std::path::PathBuf> {
     (first_track..first_track + total_tracks)
         .map(|track_idx| {
             let meta = TrackMetadata::from_album(track_idx, first_track, album);
-            build_save_path(base_path, &meta, album)
+            build_save_path(base_path, &meta, album, patterns)
         })
         .filter(|p| p.exists())
         .collect()
@@ -423,18 +412,17 @@ pub fn rip_and_encode_track(
     total_tracks: u32,
     meta: &TrackMetadata,
     album: &AlbumMetadata,
-    base_path: &std::path::Path,
+    output_path: &std::path::Path,
     is_last_audio_before_data: bool,
 ) -> Result<ParanoiaStats> {
     use anyhow::Context;
 
-    let output_path = build_save_path(base_path, meta, album);
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
             format!("Failed to create output directory '{}'", parent.display())
         })?;
     }
-    progress::print_track_header(meta.number, total_tracks, &meta.title, &output_path);
+    progress::print_track_header(meta.number, total_tracks, &meta.title, output_path);
 
     let start_sector = device.track_first_sector(cd_track as u8)?;
     let raw_end_sector = device.track_last_sector(cd_track as u8)?;
@@ -468,7 +456,7 @@ pub fn rip_and_encode_track(
 
     TRACK_STATS.with(|cell| cell.set(ParanoiaStats::default()));
 
-    write_atomically(&output_path, |part_path| {
+    write_atomically(output_path, |part_path| {
         let file = std::fs::File::create(part_path).with_context(|| {
             format!("Failed to create temporary file '{}'", part_path.display())
         })?;
@@ -546,7 +534,7 @@ mod tests {
         let track = TrackMetadata::from_album(1, 1, &album);
         let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(base, &track, &album);
+        let path = build_save_path(base, &track, &album, &NamingPatterns::default());
         assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
@@ -575,7 +563,7 @@ mod tests {
         let track = TrackMetadata::from_album(1, 1, &album);
         let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(base, &track, &album);
+        let path = build_save_path(base, &track, &album, &NamingPatterns::default());
         assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
@@ -598,7 +586,7 @@ mod tests {
         let track = TrackMetadata::from_album(1, 1, &album);
         let base = std::path::Path::new("/tmp/music");
 
-        let path = build_save_path(base, &track, &album);
+        let path = build_save_path(base, &track, &album, &NamingPatterns::default());
         assert!(path.starts_with(base));
         let parts: Vec<&str> = path
             .components()
@@ -625,7 +613,7 @@ mod tests {
         assert_eq!(track.artist, "Featured Artist");
 
         let base = std::path::Path::new("/tmp/music");
-        let path = build_save_path(base, &track, &album);
+        let path = build_save_path(base, &track, &album, &NamingPatterns::default());
         let parts: Vec<&str> = path
             .components()
             .map(|c| c.as_os_str().to_str().unwrap())
@@ -736,7 +724,12 @@ mod tests {
             ..Default::default()
         };
         let track = TrackMetadata::from_album(1, 1, &album);
-        let path = build_save_path(std::path::Path::new("/music"), &track, &album);
+        let path = build_save_path(
+            std::path::Path::new("/music"),
+            &track,
+            &album,
+            &NamingPatterns::default(),
+        );
         assert_eq!(
             path,
             std::path::PathBuf::from("/music/AC_DC/Vol. 1_ Live_Unplugged/01 - Back_ In Black_.flac")
@@ -870,17 +863,33 @@ mod tests {
             ..Default::default()
         };
 
+        let patterns = NamingPatterns::default();
+
         // Nothing exists yet
-        assert!(find_existing_targets(1, 2, &album, &tmp_dir).is_empty());
+        assert!(find_existing_targets(1, 2, &album, &tmp_dir, &patterns).is_empty());
 
         // Create only track 2's target file (also test non-1 first_track Mixed-Mode CD)
         let t2_meta = TrackMetadata::from_album(3, 2, &album);
-        let t2_path = build_save_path(&tmp_dir, &t2_meta, &album);
+        let t2_path = build_save_path(&tmp_dir, &t2_meta, &album, &patterns);
         std::fs::create_dir_all(t2_path.parent().unwrap()).unwrap();
         std::fs::write(&t2_path, b"existing").unwrap();
 
-        let found = find_existing_targets(2, 2, &album, &tmp_dir);
+        let found = find_existing_targets(2, 2, &album, &tmp_dir, &patterns);
         assert_eq!(found, vec![t2_path]);
+
+        // Custom pattern looks in its own target location
+        let custom = NamingPatterns {
+            disc_path: "{album}".into(),
+            track_filename: "{number} - {title}".into(),
+        };
+        assert!(find_existing_targets(2, 2, &album, &tmp_dir, &custom).is_empty());
+        let custom_path = build_save_path(&tmp_dir, &t2_meta, &album, &custom);
+        std::fs::create_dir_all(custom_path.parent().unwrap()).unwrap();
+        std::fs::write(&custom_path, b"existing-custom").unwrap();
+        assert_eq!(
+            find_existing_targets(2, 2, &album, &tmp_dir, &custom),
+            vec![custom_path]
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

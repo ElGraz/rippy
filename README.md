@@ -85,9 +85,20 @@ On first run, Rippy prompts for your music directory (defaulting to `$XDG_MUSIC_
 base_path = "/home/user/Music"
 # Optional: pin a specific optical drive (leave omitted or empty to autodetect)
 device = "/dev/sr0"
+# Optional: customize directory layout under base_path (default shown)
+disc_path_pattern = "{album_artist}/{album}/{disc_dir}"
+# Optional: customize song filename stem without .flac (default shown)
+track_filename_pattern = "{number:02} - {title}"
 ```
 
 CLI `-d` / `--device` always overrides `config.toml`.
+
+#### Naming Pattern Placeholders
+
+Both `disc_path_pattern` and `track_filename_pattern` use `{field}` placeholders drawn from Rippy's track and album metadata (numeric fields also accept zero-padding like `{number:02}` or `{disc_number:02}`; empty directory segments such as `{disc_dir}` on single-disc albums are omitted automatically):
+
+- **Track**: `number`, `title`, `artist`, `artist_sort`, `track_id`, `release_track_id`
+- **Album**: `album` (`album_title`), `album_artist`, `album_artist_sort`, `disc_number`, `disc_count`, `disc_dir` (`Disc_<N>` when `disc_count > 1`), `disc_subtitle`, `date`, `year`, `original_date`, `original_year`, `genre`, `label`, `catalog_number`, `country`, `media_format`, `packaging`, `release_status`, `release_type`, `barcode`, `asin`, `script`, `language`, `album_id`, `disc_id`, `release_group_id`
 
 > **macOS note**: If Finder auto-mounts the audio CD and Rippy cannot open the drive, unmount the disc without ejecting first (`diskutil unmount /dev/diskN`).
 
@@ -170,7 +181,6 @@ Yes. Rippy uses `libcdio-paranoia` to correct jitter and recover from scratches 
 
 ## Future Enhancements
 
-- Support custom file naming templates.
 - Optional cover art embedding from the Cover Art Archive.
 
 ## License
