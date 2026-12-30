@@ -195,11 +195,13 @@ fn main() {
     ui::summary::print_disc_summary(&rip_metadata, total_tracks, &disc_info, &config.base_path);
     println!();
 
+    let naming_patterns = config.naming_patterns();
     let existing = ripper::find_existing_targets(
         first_track,
         total_tracks,
         &rip_metadata,
         &config.base_path,
+        &naming_patterns,
     );
     let prompt = if existing.is_empty() {
         "Ready to rip?"
@@ -246,6 +248,7 @@ fn main() {
         has_trailing_data,
         &rip_metadata,
         &config.base_path,
+        &naming_patterns,
     ) {
         Ok(reports) => ui::summary::print_rip_summary(&reports, rip_start.elapsed()),
         Err(e) if e.downcast_ref::<ripper::UserInterrupted>().is_some() => {
@@ -284,11 +287,14 @@ fn rip_tracks(
     has_trailing_data: bool,
     metadata: &AlbumMetadata,
     base_path: &std::path::Path,
+    naming_patterns: &utils::naming::NamingPatterns,
 ) -> Result<Vec<ripper::TrackRipReport>> {
     let mut reports = Vec::with_capacity(total_tracks as usize);
     let last_audio_track = first_track + total_tracks - 1;
     for track_idx in first_track..first_track + total_tracks {
         let track_meta = TrackMetadata::from_album(track_idx, first_track, metadata);
+        let output_path =
+            ripper::build_save_path(base_path, &track_meta, metadata, naming_patterns);
         let is_last_audio_before_data = has_trailing_data && track_idx == last_audio_track;
         let stats = ripper::rip_and_encode_track(
             device,
@@ -296,7 +302,7 @@ fn rip_tracks(
             total_tracks,
             &track_meta,
             metadata,
-            base_path,
+            &output_path,
             is_last_audio_before_data,
         )?;
         reports.push(ripper::TrackRipReport {
