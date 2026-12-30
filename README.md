@@ -1,10 +1,10 @@
 # Rippy — CLI Audio CD to Lossless FLAC Ripper for Linux & macOS
 
+**Rippy** is a fast, minimalist **command-line audio CD (CDDA) to lossless FLAC ripper** for **Linux and macOS**, written in Rust. It combines **`libcdio` / `cdparanoia` error correction** with automatic **MusicBrainz** Disc ID lookup and **Picard-compatible Vorbis tagging** in a single binary — zero shell-script glue or bloated GUI required.
+
 [![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/ElGraz/rippy)](https://github.com/ElGraz/rippy/releases/latest)
-[![License: AGPL v3](https://img.shields.io/github/license/ElGraz/rippy)](https://github.com/ElGraz/rippy/blob/main/LICENSE)
-
-**Rippy** is a fast, minimalist **command-line audio CD (CDDA) to lossless FLAC ripper** for **Linux and macOS**, written in Rust. It combines **`libcdio` / `cdparanoia` error correction** with automatic **MusicBrainz** Disc ID lookup and **Picard-compatible Vorbis tagging** in a single binary — zero shell-script glue or bloated GUI required.
+[![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://github.com/ElGraz/rippy/blob/main/LICENSE)
 
 ## Why Rippy?
 
@@ -173,3 +173,6 @@ Yes. Rippy uses `libcdio-paranoia` to correct jitter and recover from scratches 
 - Support custom file naming templates.
 - Optional cover art embedding from the Cover Art Archive.
 
+## License
+
+Licensed under the [GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](LICENSE).
