@@ -33,7 +33,19 @@ pub(crate) fn lead_out_offset(
 }
 
 /// CDDA audio frames per second (75 sectors = 1 second).
-const SECTORS_PER_SEC: i32 = 75;
+pub(crate) const SECTORS_PER_SEC: i32 = 75;
+
+fn validate_track_range(first_track: u32, last_track: u32) -> Result<()> {
+    if first_track == 0 || last_track < first_track || last_track > MAX_AUDIO_TRACKS {
+        return Err(anyhow!(
+            "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
+            first_track,
+            last_track,
+            MAX_AUDIO_TRACKS
+        ));
+    }
+    Ok(())
+}
 
 /// Computed MusicBrainz Disc ID along with its submission URL and TOC durations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,14 +66,7 @@ pub(crate) fn compute_from_offsets(
     track_lbas: &[i32],
     has_trailing_data: bool,
 ) -> Result<DiscIdInfo> {
-    if first_track == 0 || last_track < first_track || last_track > MAX_AUDIO_TRACKS {
-        return Err(anyhow!(
-            "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
-            first_track,
-            last_track,
-            MAX_AUDIO_TRACKS
-        ));
-    }
+    validate_track_range(first_track, last_track)?;
 
     let expected_tracks = (last_track - first_track + 1) as usize;
     if track_lbas.len() != expected_tracks {
@@ -144,14 +149,7 @@ pub fn compute(
     let last_track = first_track
         .checked_add(total_tracks - 1)
         .ok_or_else(|| anyhow!("Track count overflow"))?;
-    if first_track == 0 || last_track > MAX_AUDIO_TRACKS {
-        return Err(anyhow!(
-            "Invalid CD TOC track range: first_track={}, last_track={} (must be within 1..={})",
-            first_track,
-            last_track,
-            MAX_AUDIO_TRACKS
-        ));
-    }
+    validate_track_range(first_track, last_track)?;
 
     let lead_out_lba = device.track_last_sector(last_track as u8)?;
     let needs_multisession_adjust = if has_trailing_data {

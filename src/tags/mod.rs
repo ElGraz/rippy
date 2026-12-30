@@ -3,7 +3,7 @@ use flac_codec::metadata::VorbisComment;
 use crate::models::{AlbumMetadata, TrackMetadata};
 
 /// Extracts a 4-digit year prefix from an ISO-like date string (e.g. `"1994-09-20"` -> `"1994"`).
-fn year_prefix(date: &str) -> &str {
+pub(crate) fn year_prefix(date: &str) -> &str {
     let trimmed = date.trim();
     if trimmed.len() >= 4 && trimmed.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
         &trimmed[..4]
@@ -26,7 +26,7 @@ pub fn build_comments(
     for (k, v) in [
         ("TITLE", meta.title.as_str()),
         ("ARTIST", meta.artist.as_str()),
-        ("ALBUM", meta.album.as_str()),
+        ("ALBUM", album.title.as_str()),
         ("TRACKNUMBER", track_num.as_str()),
         ("TRACKTOTAL", total_tracks.as_str()),
         ("TOTALTRACKS", total_tracks.as_str()),
@@ -47,26 +47,26 @@ pub fn build_comments(
     }
 
     let single_tags = [
-        ("ALBUMARTIST", meta.album_artist.as_str()),
+        ("ALBUMARTIST", album.artist.as_str()),
         ("ARTISTSORT", meta.artist_sort.as_str()),
         ("ALBUMARTISTSORT", album.album_artist_sort.as_str()),
         ("DISCSUBTITLE", album.disc_subtitle.as_str()),
-        ("DATE", meta.date.as_str()),
+        ("DATE", album.date.as_str()),
         ("ORIGINALDATE", album.original_date.as_str()),
         ("ORIGINALYEAR", year_prefix(&album.original_date)),
-        ("RELEASESTATUS", meta.release_status.as_str()),
-        ("MEDIA", meta.media_format.as_str()),
-        ("RELEASEPACKAGING", meta.packaging.as_str()),
-        ("RELEASECOUNTRY", meta.country.as_str()),
-        ("BARCODE", meta.barcode.as_str()),
+        ("RELEASESTATUS", album.release_status.as_str()),
+        ("MEDIA", album.media_format.as_str()),
+        ("RELEASEPACKAGING", album.packaging.as_str()),
+        ("RELEASECOUNTRY", album.country.as_str()),
+        ("BARCODE", album.barcode.as_str()),
         ("ASIN", album.asin.as_str()),
         ("SCRIPT", album.script.as_str()),
         ("LANGUAGE", album.language.as_str()),
-        ("MUSICBRAINZ_ALBUMID", meta.album_id.as_str()),
+        ("MUSICBRAINZ_ALBUMID", album.album_id.as_str()),
         ("MUSICBRAINZ_DISCID", album.disc_id.as_str()),
         ("MUSICBRAINZ_TRACKID", meta.track_id.as_str()),
         ("MUSICBRAINZ_RELEASETRACKID", meta.release_track_id.as_str()),
-        ("MUSICBRAINZ_RELEASEGROUPID", meta.release_group_id.as_str()),
+        ("MUSICBRAINZ_RELEASEGROUPID", album.release_group_id.as_str()),
     ];
     for (k, v) in single_tags {
         if !v.is_empty() {
@@ -75,7 +75,7 @@ pub fn build_comments(
     }
 
     let multi_tags: [(&str, &[String]); 6] = [
-        ("GENRE", &meta.genre),
+        ("GENRE", &album.genre),
         ("RELEASETYPE", &album.release_types),
         ("LABEL", &album.labels),
         ("CATALOGNUMBER", &album.catalog_numbers),

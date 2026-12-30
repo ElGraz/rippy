@@ -2,6 +2,24 @@ use anyhow::{Result, anyhow};
 use owo_colors::OwoColorize;
 use std::io::{self, BufRead, Write};
 
+/// Reads a trimmed, lowercased line from `reader` after printing `prompt`.
+/// Returns `Ok(None)` on EOF.
+fn read_line_opt<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+) -> io::Result<Option<String>> {
+    write!(writer, "  {}", prompt.bold())?;
+    writer.flush()?;
+
+    let mut input = String::new();
+    let bytes_read = reader.read_line(&mut input)?;
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+    Ok(Some(input.trim().to_lowercase()))
+}
+
 /// Core prompt helper reading from an arbitrary `BufRead` and writing to `Write`.
 /// Returns an error on EOF so callers do not spin in an infinite loop.
 pub(crate) fn read_line_from<R: BufRead, W: Write>(
@@ -9,15 +27,19 @@ pub(crate) fn read_line_from<R: BufRead, W: Write>(
     writer: &mut W,
     prompt: &str,
 ) -> Result<String> {
-    write!(writer, "  {}", prompt.bold())?;
-    writer.flush()?;
+    read_line_opt(reader, writer, prompt)?.ok_or_else(|| anyhow!("Unexpected end of input."))
+}
 
-    let mut input = String::new();
-    let bytes_read = reader.read_line(&mut input)?;
-    if bytes_read == 0 {
-        return Err(anyhow!("Unexpected end of input."));
-    }
-    Ok(input.trim().to_lowercase())
+/// Prompts for yes/no confirmation, returning `Ok(None)` on EOF.
+pub(crate) fn confirm_from_opt<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+) -> io::Result<Option<bool>> {
+    let Some(input) = read_line_opt(reader, writer, &format!("{prompt} [y/N] "))? else {
+        return Ok(None);
+    };
+    Ok(Some(matches!(input.as_str(), "y" | "yes")))
 }
 
 pub(crate) fn confirm_from<R: BufRead, W: Write>(
@@ -25,8 +47,7 @@ pub(crate) fn confirm_from<R: BufRead, W: Write>(
     writer: &mut W,
     prompt: &str,
 ) -> Result<bool> {
-    let input = read_line_from(reader, writer, &format!("{0} [y/N] ", prompt))?;
-    Ok(matches!(input.as_str(), "y" | "yes"))
+    confirm_from_opt(reader, writer, prompt)?.ok_or_else(|| anyhow!("Unexpected end of input."))
 }
 
 /// Prompt the user for a yes/no confirmation.

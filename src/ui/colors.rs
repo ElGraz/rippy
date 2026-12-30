@@ -21,6 +21,13 @@ macro_rules! status_ok {
 }
 
 #[macro_export]
+macro_rules! status_warn {
+    ($($arg:tt)*) => {{
+        $crate::status!("!", yellow, $($arg)*)
+    }};
+}
+
+#[macro_export]
 macro_rules! status_err {
     ($($arg:tt)*) => {{
         $crate::status!("✖", red, $($arg)*)

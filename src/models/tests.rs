@@ -1,12 +1,16 @@
-use super::{AlbumMetadata, TrackMetadata};
+use super::{AlbumMetadata, AlbumTrack, TrackMetadata};
 
 #[test]
 fn track_metadata_default_values() {
     let meta = TrackMetadata::default();
 
     assert_eq!(meta.number, 0);
+    assert!(meta.title.is_empty());
     assert_eq!(meta.artist, "Unknown Artist");
-    assert_eq!(meta.album, "Unknown Album");
+    assert!(meta.artist_sort.is_empty());
+    assert!(meta.artist_ids.is_empty());
+    assert!(meta.track_id.is_empty());
+    assert!(meta.release_track_id.is_empty());
 }
 
 #[test]
@@ -15,31 +19,14 @@ fn track_metadata_custom_values() {
         number: 1,
         title: "Test Track".to_string(),
         artist: "Test Artist".to_string(),
-        album: "Test Album".to_string(),
+        track_id: "rec-1".to_string(),
         ..TrackMetadata::default()
     };
 
     assert_eq!(meta.number, 1);
     assert_eq!(meta.title, "Test Track");
     assert_eq!(meta.artist, "Test Artist");
-    assert_eq!(meta.album, "Test Album");
-}
-
-#[test]
-fn track_metadata_no_disc_number() {
-    let meta = TrackMetadata {
-        number: 3,
-        title: "Solo".to_string(),
-        artist: "Solo Artist".to_string(),
-        album_artist: "Solo Artist".to_string(),
-        album: "Solo Album".to_string(),
-        date: "2024-01-01".to_string(),
-        release_status: "official".to_string(),
-        ..Default::default()
-    };
-
-    assert_eq!(meta.number, 3);
-    assert_eq!(meta.date, "2024-01-01");
+    assert_eq!(meta.track_id, "rec-1");
 }
 
 #[test]
@@ -56,8 +43,16 @@ fn album_metadata_construction() {
         disc_number: 1,
         disc_count: 1,
         tracks: vec![
-            ("Track One".to_string(), "track-uuid-1".to_string()),
-            ("Track Two".to_string(), "track-uuid-2".to_string()),
+            AlbumTrack {
+                title: "Track One".to_string(),
+                recording_id: "track-uuid-1".to_string(),
+                ..Default::default()
+            },
+            AlbumTrack {
+                title: "Track Two".to_string(),
+                recording_id: "track-uuid-2".to_string(),
+                ..Default::default()
+            },
         ],
         date: "2024-06-15".to_string(),
         release_status: "official".to_string(),
@@ -67,7 +62,7 @@ fn album_metadata_construction() {
     assert_eq!(meta.title, "Album Title");
     assert_eq!(meta.artist, "Artist Name");
     assert_eq!(meta.tracks.len(), 2);
-    assert_eq!(meta.tracks[0].0, "Track One");
+    assert_eq!(meta.tracks[0].title, "Track One");
     assert_eq!(meta.disc_number, 1);
 }
 
@@ -100,23 +95,21 @@ fn album_metadata_debug_output() {
 }
 
 #[test]
-fn from_album_inherits_album_fields() {
+fn from_album_inherits_album_artist_defaults() {
     let album = AlbumMetadata {
         title: "My Album".into(),
         artist: "My Artist".into(),
+        album_artist_sort: "Artist, My".into(),
+        album_artist_ids: vec!["aa-1".into()],
         disc_number: 1,
-        genre: vec!["Rock".to_string()],
-        date: "2024-01-01".into(),
         ..Default::default()
     };
 
     let track = TrackMetadata::from_album(1, 1, &album);
     assert_eq!(track.number, 1);
     assert_eq!(track.artist, "My Artist");
-    assert_eq!(track.album_artist, "My Artist");
-    assert_eq!(track.album, "My Album");
-    assert_eq!(track.date, "2024-01-01");
-    assert_eq!(track.genre, vec!["Rock".to_string()]);
+    assert_eq!(track.artist_sort, "Artist, My");
+    assert_eq!(track.artist_ids, vec!["aa-1"]);
 }
 
 #[test]
@@ -126,10 +119,19 @@ fn from_album_applies_track_overrides() {
         artist: "Various Artists".into(),
         disc_number: 1,
         tracks: vec![
-            ("Song One".to_string(), "mbid-1".to_string()),
-            ("Song Two".to_string(), "mbid-2".to_string()),
+            AlbumTrack {
+                title: "Song One".to_string(),
+                recording_id: "mbid-1".to_string(),
+                artist: Some("Track One Artist".to_string()),
+                ..Default::default()
+            },
+            AlbumTrack {
+                title: "Song Two".to_string(),
+                recording_id: "mbid-2".to_string(),
+                artist: None,
+                ..Default::default()
+            },
         ],
-        track_artists: vec![Some("Track One Artist".to_string()), None],
         ..Default::default()
     };
 
@@ -137,13 +139,11 @@ fn from_album_applies_track_overrides() {
     assert_eq!(track1.title, "Song One");
     assert_eq!(track1.track_id, "mbid-1");
     assert_eq!(track1.artist, "Track One Artist");
-    assert_eq!(track1.album_artist, "Various Artists");
 
     let track2 = TrackMetadata::from_album(2, 1, &album);
     assert_eq!(track2.title, "Song Two");
     assert_eq!(track2.track_id, "mbid-2");
     assert_eq!(track2.artist, "Various Artists");
-    assert_eq!(track2.album_artist, "Various Artists");
 }
 
 #[test]
@@ -168,10 +168,19 @@ fn from_album_handles_non_one_first_track_and_empty_track_artist() {
         title: "Mixed Mode".into(),
         artist: "Album Artist".into(),
         tracks: vec![
-            ("First Audio".into(), "rec-2".into()),
-            ("Second Audio".into(), "rec-3".into()),
+            AlbumTrack {
+                title: "First Audio".into(),
+                recording_id: "rec-2".into(),
+                artist: Some(String::new()),
+                ..Default::default()
+            },
+            AlbumTrack {
+                title: "Second Audio".into(),
+                recording_id: "rec-3".into(),
+                artist: Some("Guest".into()),
+                ..Default::default()
+            },
         ],
-        track_artists: vec![Some(String::new()), Some("Guest".into())],
         ..Default::default()
     };
 
@@ -194,13 +203,23 @@ fn from_album_propagates_and_overrides_rich_metadata() {
         album_artist_sort: "Band, The".into(),
         album_artist_ids: vec!["aa-1".into()],
         tracks: vec![
-            ("Track A".into(), "rec-a".into()),
-            ("Track B".into(), "rec-b".into()),
+            AlbumTrack {
+                title: "Track A".into(),
+                recording_id: "rec-a".into(),
+                release_track_id: "rel-trk-a".into(),
+                artist: Some("Guest Star".into()),
+                artist_sort: Some("Star, Guest".into()),
+                artist_ids: vec!["guest-1".into(), "guest-2".into()],
+            },
+            AlbumTrack {
+                title: "Track B".into(),
+                recording_id: "rec-b".into(),
+                release_track_id: "rel-trk-b".into(),
+                artist: None,
+                artist_sort: None,
+                artist_ids: vec![],
+            },
         ],
-        release_track_ids: vec!["rel-trk-a".into(), "rel-trk-b".into()],
-        track_artists: vec![Some("Guest Star".into()), None],
-        track_artist_sorts: vec![Some("Star, Guest".into()), None],
-        track_artist_ids: vec![vec!["guest-1".into(), "guest-2".into()], vec![]],
         ..Default::default()
     };
 

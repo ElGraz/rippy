@@ -26,7 +26,6 @@ pub fn print_track_header(
 const BAR_WIDTH: usize = 33;
 const TICK_INTERVAL: Duration = Duration::from_millis(80);
 const GLYPH_HOLD_MS: u64 = 750;
-const SECTORS_PER_SECOND_1X: f64 = 75.0;
 const PARTIAL_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /// Renders a `BAR_WIDTH`-column progress bar using eighth-block sub-character
@@ -65,7 +64,7 @@ pub(crate) fn format_speed_and_eta(done: u64, total: u64, elapsed: Duration) -> 
     if sectors_per_sec <= 0.0 {
         return String::new();
     }
-    let speed_x = sectors_per_sec / SECTORS_PER_SECOND_1X;
+    let speed_x = sectors_per_sec / f64::from(crate::disc_id::SECTORS_PER_SEC);
     let remaining = total.saturating_sub(done);
     let eta_secs = (remaining as f64 / sectors_per_sec).ceil() as u64;
     format!(

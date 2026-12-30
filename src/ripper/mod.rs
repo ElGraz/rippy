@@ -11,10 +11,10 @@ use crate::cdio::CdDevice;
 use crate::models::AlbumMetadata;
 use crate::models::TrackMetadata;
 use crate::tags;
+use crate::ui::input;
 use crate::ui::progress::{self, ProgressBar, ProgressShared};
 use crate::utils::path;
 use crate::utils::signal;
-use owo_colors::OwoColorize;
 
 const SAMPLES_PER_SECTOR: usize = 1176;
 const SECTORS_PER_CHUNK: usize = 8;
@@ -222,7 +222,7 @@ pub fn build_save_path(
 ) -> std::path::PathBuf {
     let mut dir = base_path
         .join(path::sanitize(&album.artist))
-        .join(path::sanitize(&meta.album));
+        .join(path::sanitize(&album.title));
     if album.disc_count > 1 {
         dir = dir.join(format!("Disc_{}", album.disc_number));
     }
@@ -300,18 +300,13 @@ fn write_atomically(
 /// Prompts the user to confirm aborting on Ctrl+C, clearing the active progress line first.
 /// Returns `Ok(true)` on `y`/`yes` or EOF (closed stdin), `Ok(false)` otherwise.
 fn confirm_interrupt<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<bool> {
-    write!(
+    write!(writer, "\r\x1b[2K")?;
+    Ok(input::confirm_from_opt(
+        reader,
         writer,
-        "\r\x1b[2K  {} ",
-        "Do you want to stop the rip process and quit? [y/N]".bold()
-    )?;
-    writer.flush()?;
-    let mut answer = String::new();
-    let bytes = reader.read_line(&mut answer)?;
-    if bytes == 0 {
-        return Ok(true);
-    }
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+        "Do you want to stop the rip process and quit?",
+    )?
+    .unwrap_or(true))
 }
 
 /// Pipelines CDDA sector reads with background FLAC encoding over a bounded channel.
@@ -538,7 +533,7 @@ pub fn rip_and_encode_track(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{UNKNOWN_ARTIST, UNKNOWN_TITLE};
+    use crate::models::{AlbumTrack, UNKNOWN_ARTIST, UNKNOWN_TITLE};
 
     #[test]
     fn default_album_metadata_uses_unknown_in_path() {
@@ -616,8 +611,12 @@ mod tests {
         let album = AlbumMetadata {
             title: "Greatest Hits".into(),
             artist: "Various Artists".into(),
-            tracks: vec![("Track 1".into(), "rec-1".into())],
-            track_artists: vec![Some("Featured Artist".into())],
+            tracks: vec![AlbumTrack {
+                title: "Track 1".into(),
+                recording_id: "rec-1".into(),
+                artist: Some("Featured Artist".into()),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let track = TrackMetadata::from_album(1, 1, &album);
@@ -727,7 +726,11 @@ mod tests {
         let album = AlbumMetadata {
             title: "Vol. 1: Live/Unplugged".into(),
             artist: "AC/DC".into(),
-            tracks: vec![("Back: In Black?".into(), "rec-1".into())],
+            tracks: vec![AlbumTrack {
+                title: "Back: In Black?".into(),
+                recording_id: "rec-1".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let track = TrackMetadata::from_album(1, 1, &album);
@@ -854,8 +857,16 @@ mod tests {
             title: "My Album".into(),
             artist: "My Artist".into(),
             tracks: vec![
-                ("First".into(), "rec-1".into()),
-                ("Second".into(), "rec-2".into()),
+                AlbumTrack {
+                    title: "First".into(),
+                    recording_id: "rec-1".into(),
+                    ..Default::default()
+                },
+                AlbumTrack {
+                    title: "Second".into(),
+                    recording_id: "rec-2".into(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
