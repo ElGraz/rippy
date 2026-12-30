@@ -2,9 +2,9 @@
 
 **Rippy** is a fast, minimalist **command-line audio CD (CDDA) to lossless FLAC ripper** for **Linux and macOS**, written in Rust. It combines **`libcdio` / `cdparanoia` error correction** with automatic **MusicBrainz** Disc ID lookup and **Picard-compatible Vorbis tagging** in a single binary — zero shell-script glue or bloated GUI required.
 
-[![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml)
-[![Release](https://img.shields.io/github/v/release/ElGraz/rippy)](https://github.com/ElGraz/rippy/releases/latest)
-[![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://github.com/ElGraz/rippy/blob/main/LICENSE)
+[![Test](https://github.com/ElGraz/rippy-cd/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy-cd/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/ElGraz/rippy-cd)](https://github.com/ElGraz/rippy-cd/releases/latest)
+[![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://github.com/ElGraz/rippy-cd/blob/main/LICENSE)
 
 ## Why Rippy?
 
@@ -95,7 +95,7 @@ CLI `-d` / `--device` always overrides `config.toml`.
 
 ### Pre-built binaries
 
-Download the latest tarball and `.sha256` checksum from [GitHub Releases](https://github.com/ElGraz/rippy/releases/latest):
+Download the latest tarball and `.sha256` checksum from [GitHub Releases](https://github.com/ElGraz/rippy-cd/releases/latest):
 
 - **Linux**: `rippy-linux-x86_64.tar.gz` and `rippy-linux-aarch64.tar.gz` (requires `libcdio` runtime libraries installed)
 - **macOS (Apple Silicon)**: `rippy-macos-aarch64.tar.gz` (statically linked with `libcdio`, no extra runtime dependencies)
@@ -126,7 +126,7 @@ xcode-select --install
 Once system dependencies are installed (see above), you can install `rippy` directly with Cargo:
 
 ```bash
-cargo install --git https://github.com/ElGraz/rippy
+cargo install --git https://github.com/ElGraz/rippy-cd
 ```
 
 ### Building from Source
@@ -134,8 +134,8 @@ cargo install --git https://github.com/ElGraz/rippy
 Requires Rust (2024 edition / `cargo`):
 
 ```bash
-git clone https://github.com/ElGraz/rippy.git
-cd rippy
+git clone https://github.com/ElGraz/rippy-cd.git
+cd rippy-cd
 cargo build --release
 ./target/release/rippy
 ```

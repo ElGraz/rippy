@@ -1,13 +1,17 @@
 [package]
-name = "rippy"
+name = "rippy-cd"
 version = "0.7.5"
 edition = "2024"
 description = "Fast, minimalist Linux & macOS CLI audio CD (CDDA) to lossless FLAC ripper with cdparanoia error correction and automatic MusicBrainz tagging"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/ElGraz/rippy"
+repository = "https://github.com/ElGraz/rippy-cd"
 readme = "README.md"
 keywords = ["cd-ripper", "cdda", "flac", "musicbrainz", "cdparanoia"]
 categories = ["command-line-utilities", "multimedia::audio", "multimedia::encoding"]
+
+[[bin]]
+name = "rippy"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

@@ -25,7 +25,7 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_NAME"),
     "/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/ElGraz/rippy)"
+    " (https://github.com/ElGraz/rippy-cd)"
 );
 
 /// Result of looking up a Disc ID on MusicBrainz.
