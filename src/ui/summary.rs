@@ -7,6 +7,7 @@ use owo_colors::OwoColorize;
 use crate::disc_id::DiscIdInfo;
 use crate::models::AlbumMetadata;
 use crate::ripper::TrackRipReport;
+use crate::tags::year_prefix;
 
 const RULE_WIDTH: usize = 54;
 
@@ -95,33 +96,14 @@ pub(crate) fn write_disc_summary<W: Write>(
             "  {edge}  {}",
             "No MusicBrainz match — unknown disc".yellow().bold()
         )?;
-        write_tracks_row(w, total_tracks, disc_info.total_duration_secs)?;
-        if let Some(dir) = output_dir {
-            write_row(w, "Output", &dir.display().to_string())?;
-        }
-        write_row(w, "Disc ID", &disc_info.id.dimmed().to_string())?;
-        writeln!(w, "  {}", format!("├{full_rule}").cyan().bold())?;
-
-        for i in 0..total_tracks as usize {
-            write_track_line(
-                w,
-                i + 1,
-                &format!("Track {}", i + 1),
-                None,
-                disc_info.track_durations_secs.get(i).copied(),
-            )?;
-        }
     } else {
         write_row(w, "Album", &summary.title.bold().to_string())?;
         write_row(w, "Artist", &summary.artist)?;
 
         if !summary.date.is_empty() {
-            let orig_year = summary.original_date.get(..4).unwrap_or("");
-            let rel_year = summary.date.get(..4).unwrap_or("");
-            let date_str = if orig_year.len() == 4
-                && orig_year.bytes().all(|b| b.is_ascii_digit())
-                && orig_year != rel_year
-            {
+            let orig_year = year_prefix(&summary.original_date);
+            let rel_year = year_prefix(&summary.date);
+            let date_str = if !orig_year.is_empty() && orig_year != rel_year {
                 format!("{} {}", summary.date, format!("(orig. {orig_year})").dimmed())
             } else {
                 summary.date.clone()
@@ -158,51 +140,48 @@ pub(crate) fn write_disc_summary<W: Write>(
         if !summary.genre.is_empty() {
             write_row(w, "Genre", &summary.genre.join(", "))?;
         }
+    }
 
-        let mb_tracks = summary.tracks.len();
-        let cd_tracks = total_tracks as usize;
-        if mb_tracks != cd_tracks {
-            write_row(w, "Tracks", &format!("{mb_tracks} (CD has {cd_tracks})"))?;
-            writeln!(
-                w,
-                "  {edge}  {}",
-                format!("Warning: track count mismatch (CD: {cd_tracks}, MusicBrainz: {mb_tracks})")
-                    .yellow()
-                    .bold()
-            )?;
-        } else {
-            write_tracks_row(w, total_tracks, disc_info.total_duration_secs)?;
-        }
+    let mb_tracks = summary.tracks.len();
+    let cd_tracks = total_tracks as usize;
+    if mb_tracks > 0 && mb_tracks != cd_tracks {
+        write_row(w, "Tracks", &format!("{mb_tracks} (CD has {cd_tracks})"))?;
+        writeln!(
+            w,
+            "  {edge}  {}",
+            format!("Warning: track count mismatch (CD: {cd_tracks}, MusicBrainz: {mb_tracks})")
+                .yellow()
+                .bold()
+        )?;
+    } else {
+        write_tracks_row(w, total_tracks, disc_info.total_duration_secs)?;
+    }
 
-        if let Some(dir) = output_dir {
-            write_row(w, "Output", &dir.display().to_string())?;
-        }
-        write_row(w, "Disc ID", &disc_info.id.dimmed().to_string())?;
+    if let Some(dir) = output_dir {
+        write_row(w, "Output", &dir.display().to_string())?;
+    }
+    write_row(w, "Disc ID", &disc_info.id.dimmed().to_string())?;
 
-        writeln!(w, "  {}", format!("├{full_rule}").cyan().bold())?;
+    writeln!(w, "  {}", format!("├{full_rule}").cyan().bold())?;
 
-        let display_count = mb_tracks.max(cd_tracks);
-        for i in 0..display_count {
-            let fallback = format!("Track {}", i + 1);
-            let title = summary
-                .tracks
-                .get(i)
-                .map(|(t, _)| t.as_str())
-                .filter(|t| !t.is_empty())
-                .unwrap_or(&fallback);
-            let track_artist = summary
-                .track_artists
-                .get(i)
-                .and_then(Option::as_deref)
-                .filter(|a| !a.is_empty() && *a != summary.artist);
-            write_track_line(
-                w,
-                i + 1,
-                title,
-                track_artist,
-                disc_info.track_durations_secs.get(i).copied(),
-            )?;
-        }
+    let display_count = mb_tracks.max(cd_tracks);
+    for i in 0..display_count {
+        let fallback = format!("Track {}", i + 1);
+        let track = summary.tracks.get(i);
+        let title = track
+            .map(|t| t.title.as_str())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&fallback);
+        let track_artist = track
+            .and_then(|t| t.artist.as_deref())
+            .filter(|a| !a.is_empty() && *a != summary.artist);
+        write_track_line(
+            w,
+            i + 1,
+            title,
+            track_artist,
+            disc_info.track_durations_secs.get(i).copied(),
+        )?;
     }
 
     writeln!(w, "  {}", format!("└{full_rule}").cyan().bold())

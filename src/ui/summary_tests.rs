@@ -3,7 +3,7 @@ use std::path::Path;
 use super::spinner::with_spinner;
 use super::summary::{format_duration, format_release_option, write_disc_summary};
 use crate::disc_id::DiscIdInfo;
-use crate::models::AlbumMetadata;
+use crate::models::{AlbumMetadata, AlbumTrack};
 
 fn sample_disc(id: &str, track_durations: Vec<u32>) -> DiscIdInfo {
     let total_duration_secs = track_durations.iter().sum();
@@ -74,10 +74,18 @@ fn print_disc_summary_known_renders_rich_metadata_and_tracks() {
         disc_number: 1,
         disc_count: 1,
         tracks: vec![
-            ("Track 1".into(), "id-1".into()),
-            ("Track 2".into(), "id-2".into()),
+            AlbumTrack {
+                title: "Track 1".into(),
+                recording_id: "id-1".into(),
+                ..Default::default()
+            },
+            AlbumTrack {
+                title: "Track 2".into(),
+                recording_id: "id-2".into(),
+                artist: Some("Guest Artist".into()),
+                ..Default::default()
+            },
         ],
-        track_artists: vec![None, Some("Guest Artist".into())],
         ..Default::default()
     };
     let disc = sample_disc("test-id", vec![222, 185]);
@@ -114,7 +122,11 @@ fn write_disc_summary_shows_disc_number_and_subtitle_for_multi_disc() {
         disc_number: 2,
         disc_count: 3,
         disc_subtitle: "Paris Concert".into(),
-        tracks: vec![("Opening".into(), "id-1".into())],
+        tracks: vec![AlbumTrack {
+            title: "Opening".into(),
+            recording_id: "id-1".into(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let disc = sample_disc("box-id", vec![300]);
@@ -130,8 +142,16 @@ fn write_disc_summary_warns_on_track_count_mismatch() {
         title: "Test Album".into(),
         artist: "Test Artist".into(),
         tracks: vec![
-            ("Song One".into(), "id-1".into()),
-            ("Song Two".into(), "id-2".into()),
+            AlbumTrack {
+                title: "Song One".into(),
+                recording_id: "id-1".into(),
+                ..Default::default()
+            },
+            AlbumTrack {
+                title: "Song Two".into(),
+                recording_id: "id-2".into(),
+                ..Default::default()
+            },
         ],
         ..Default::default()
     };

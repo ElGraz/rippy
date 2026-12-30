@@ -44,6 +44,17 @@ enum CliAction {
     Version,
 }
 
+fn validate_device_path(option: &str, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow::anyhow!(
+            "Option '{}' requires a non-empty device path.",
+            option
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn parse_args<I, S>(args: I) -> Result<CliAction>
 where
     I: IntoIterator<Item = S>,
@@ -61,18 +72,13 @@ where
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("Option '{}' requires a device path.", arg))?;
-                let trimmed = value.as_ref().trim();
-                if trimmed.is_empty() {
-                    return Err(anyhow::anyhow!("Option '{}' requires a non-empty device path.", arg));
-                }
-                opts.device = Some(trimmed.to_string());
+                opts.device = Some(validate_device_path(arg, value.as_ref())?);
             }
             _ if arg.starts_with("--device=") => {
-                let trimmed = arg.trim_start_matches("--device=").trim();
-                if trimmed.is_empty() {
-                    return Err(anyhow::anyhow!("Option '--device' requires a non-empty device path."));
-                }
-                opts.device = Some(trimmed.to_string());
+                opts.device = Some(validate_device_path(
+                    "--device",
+                    arg.trim_start_matches("--device="),
+                )?);
             }
             _ => return Err(anyhow::anyhow!("Unknown option: {}", arg)),
         }
@@ -147,27 +153,16 @@ fn main() {
         Ok(musicbrainz::LookupResult::Releases(albums)) => {
             if albums.len() == 1 {
                 status_ok!("MusicBrainz match found");
-            } else if albums.len() > 1 {
+            } else {
                 status_ok!("Found {} matching MusicBrainz releases", albums.len());
             }
             match select_album(albums) {
-                Ok(Some(meta)) => Some(meta),
-                Ok(None) => {
-                    status!(
-                        "!",
-                        yellow,
-                        "No matching release found in MusicBrainz — continuing with default tags."
-                    );
-                    println!("  Submit this CD: {}", disc_info.submission_url.cyan());
-                    None
-                }
+                Ok(meta) => Some(meta),
                 Err(e) => print_error_and_exit(&format!("{:#}", e)),
             }
         }
         Ok(musicbrainz::LookupResult::CdStub(stub)) => {
-            status!(
-                "!",
-                yellow,
+            status_warn!(
                 "Only a MusicBrainz CDStub was found (not a full release) — using basic tags."
             );
             println!(
@@ -177,9 +172,7 @@ fn main() {
             Some(stub)
         }
         Ok(musicbrainz::LookupResult::NotFound) => {
-            status!(
-                "!",
-                yellow,
+            status_warn!(
                 "No matching release found in MusicBrainz — continuing with default tags."
             );
             println!(
@@ -189,7 +182,7 @@ fn main() {
             None
         }
         Err(e) => {
-            status!("!", yellow, "{:#} — continuing with default tags.", e);
+            status_warn!("{:#} — continuing with default tags.", e);
             None
         }
     };
@@ -216,9 +209,7 @@ fn main() {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let file_word = if existing.len() == 1 { "file" } else { "files" };
-        status!(
-            "!",
-            yellow,
+        status_warn!(
             "{} target {file_word} already exist in {}:",
             existing.len(),
             dir
@@ -265,10 +256,10 @@ fn main() {
 }
 
 /// Prompt the user to select an album (or auto-select if only one match).
-fn select_album(albums: Vec<AlbumMetadata>) -> Result<Option<AlbumMetadata>> {
+fn select_album(albums: Vec<AlbumMetadata>) -> Result<AlbumMetadata> {
     match albums.len() {
-        0 => Ok(None),
-        1 => Ok(Some(albums.into_iter().next().unwrap())),
+        0 => anyhow::bail!("No matching releases to select from."),
+        1 => Ok(albums.into_iter().next().unwrap()),
         _ => {
             println!();
             for (i, album) in albums.iter().enumerate() {
@@ -280,8 +271,7 @@ fn select_album(albums: Vec<AlbumMetadata>) -> Result<Option<AlbumMetadata>> {
             }
             println!();
 
-            let metadata = input::choose("Which release would you like to use?", albums)?;
-            Ok(Some(metadata))
+            input::choose("Which release would you like to use?", albums)
         }
     }
 }
@@ -325,7 +315,7 @@ fn print_error_and_exit(message: &str) -> ! {
 }
 
 fn abort() -> ! {
-    status!("!", yellow, "Aborted.");
+    status_warn!("Aborted.");
     std::process::exit(1);
 }
 

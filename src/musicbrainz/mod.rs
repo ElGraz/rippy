@@ -17,7 +17,7 @@ use musicbrainz_rs::entity::release_group::{
 use musicbrainz_rs::entity::tag::Tag;
 use serde::Deserialize;
 
-use crate::models::{AlbumMetadata, UNKNOWN_ARTIST, UNKNOWN_TITLE};
+use crate::models::{AlbumMetadata, AlbumTrack, UNKNOWN_ARTIST, UNKNOWN_TITLE};
 
 const MAX_RETRIES: usize = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
@@ -390,12 +390,15 @@ pub(crate) fn parse_cdstub(disc_id: &str, stub: CdStubResponse) -> AlbumMetadata
     };
     let is_compilation = artist.eq_ignore_ascii_case("Various Artists");
 
-    let mut tracks = Vec::with_capacity(stub.tracks.len());
-    let mut track_artists = Vec::with_capacity(stub.tracks.len());
-    for t in stub.tracks {
-        tracks.push((t.title, String::new()));
-        track_artists.push(t.artist.filter(|a| !a.trim().is_empty()));
-    }
+    let tracks = stub
+        .tracks
+        .into_iter()
+        .map(|t| AlbumTrack {
+            title: t.title,
+            artist: t.artist.filter(|a| !a.trim().is_empty()),
+            ..Default::default()
+        })
+        .collect();
 
     AlbumMetadata {
         title,
@@ -403,7 +406,6 @@ pub(crate) fn parse_cdstub(disc_id: &str, stub: CdStubResponse) -> AlbumMetadata
         disc_id: disc_id.to_string(),
         barcode: stub.barcode.unwrap_or_default(),
         tracks,
-        track_artists,
         is_compilation,
         ..Default::default()
     }
@@ -432,33 +434,34 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
         let mut medium_tracks = active_medium.tracks.unwrap_or_default();
         medium_tracks.sort_by_key(|t| t.position);
 
-        let mut tracks = Vec::with_capacity(medium_tracks.len());
-        let mut release_track_ids = Vec::with_capacity(medium_tracks.len());
-        let mut track_artists = Vec::with_capacity(medium_tracks.len());
-        let mut track_artist_sorts = Vec::with_capacity(medium_tracks.len());
-        let mut track_artist_ids = Vec::with_capacity(medium_tracks.len());
-        for t in medium_tracks {
-            let effective_credits = t
-                .artist_credit
-                .as_deref()
-                .filter(|c| !c.is_empty())
-                .or_else(|| {
-                    t.recording
-                        .as_ref()
-                        .and_then(|r| r.artist_credit.as_deref())
-                        .filter(|c| !c.is_empty())
-                });
-            let track_artist = format_artist_credits(effective_credits);
-            let track_artist_sort = format_artist_sort_names(effective_credits);
-            let artist_ids = extract_artist_ids(effective_credits);
-            let recording_id = t.recording.map(|r| r.id).unwrap_or_default();
+        let tracks = medium_tracks
+            .into_iter()
+            .map(|t| {
+                let effective_credits = t
+                    .artist_credit
+                    .as_deref()
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| {
+                        t.recording
+                            .as_ref()
+                            .and_then(|r| r.artist_credit.as_deref())
+                            .filter(|c| !c.is_empty())
+                    });
+                let artist = format_artist_credits(effective_credits);
+                let artist_sort = format_artist_sort_names(effective_credits);
+                let artist_ids = extract_artist_ids(effective_credits);
+                let recording_id = t.recording.map(|r| r.id).unwrap_or_default();
 
-            tracks.push((t.title, recording_id));
-            release_track_ids.push(t.id);
-            track_artists.push(track_artist);
-            track_artist_sorts.push(track_artist_sort);
-            track_artist_ids.push(artist_ids);
-        }
+                AlbumTrack {
+                    title: t.title,
+                    recording_id,
+                    release_track_id: t.id,
+                    artist,
+                    artist_sort,
+                    artist_ids,
+                }
+            })
+            .collect();
 
         let credits = release.artist_credit.as_deref();
         let artist = format_artist_credits(credits).unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
@@ -515,10 +518,6 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
             disc_count,
             disc_subtitle,
             tracks,
-            release_track_ids,
-            track_artists,
-            track_artist_sorts,
-            track_artist_ids,
             date: release.date.map(|d| d.0).unwrap_or_default(),
             original_date,
             release_status: release
@@ -780,19 +779,15 @@ mod tests {
         assert_eq!(album.artist, "Various Artists");
         assert_eq!(album.packaging, "Jewel Case");
         assert_eq!(album.release_status, "official");
+        assert_eq!(album.tracks.len(), 2);
+        assert_eq!(album.tracks[0].title, "First Song");
+        assert_eq!(album.tracks[0].recording_id, "rec-1");
+        assert_eq!(album.tracks[0].artist.as_deref(), Some("Artist A"));
+        assert_eq!(album.tracks[1].title, "Second Song");
+        assert_eq!(album.tracks[1].recording_id, "rec-2");
         assert_eq!(
-            album.tracks,
-            vec![
-                ("First Song".to_string(), "rec-1".to_string()),
-                ("Second Song".to_string(), "rec-2".to_string()),
-            ]
-        );
-        assert_eq!(
-            album.track_artists,
-            vec![
-                Some("Artist A".to_string()),
-                Some("Artist B & Artist C".to_string()),
-            ]
+            album.tracks[1].artist.as_deref(),
+            Some("Artist B & Artist C")
         );
     }
 
@@ -900,13 +895,16 @@ mod tests {
         assert_eq!(
             album.tracks,
             vec![
-                ("Intro".to_string(), String::new()),
-                ("Guest Song".to_string(), String::new()),
+                AlbumTrack {
+                    title: "Intro".to_string(),
+                    ..Default::default()
+                },
+                AlbumTrack {
+                    title: "Guest Song".to_string(),
+                    artist: Some("Guest Artist".to_string()),
+                    ..Default::default()
+                },
             ]
-        );
-        assert_eq!(
-            album.track_artists,
-            vec![None, Some("Guest Artist".to_string())]
         );
     }
 
@@ -926,7 +924,8 @@ mod tests {
         assert_eq!(album.title, UNKNOWN_TITLE);
         assert_eq!(album.artist, UNKNOWN_ARTIST);
         assert_eq!(album.disc_id, "STUB_DISC_2");
-        assert_eq!(album.track_artists, vec![None]);
+        assert_eq!(album.tracks.len(), 1);
+        assert_eq!(album.tracks[0].artist, None);
     }
 
     #[test]
@@ -961,7 +960,8 @@ mod tests {
                 assert_eq!(album.disc_id, "STUB_ID_456");
                 assert!(album.is_compilation);
                 assert_eq!(album.tracks.len(), 2);
-                assert_eq!(album.track_artists, vec![None, Some("Feat X".to_string())]);
+                assert_eq!(album.tracks[0].artist, None);
+                assert_eq!(album.tracks[1].artist.as_deref(), Some("Feat X"));
             }
             DiscidLookupResponse::Discid(_) => panic!("expected CdStub variant"),
         }
@@ -1209,18 +1209,19 @@ mod tests {
         assert_eq!(album.script, "Latn");
         assert_eq!(album.language, "eng");
 
-        assert_eq!(album.release_track_ids, vec!["rel-trk-1", "rel-trk-2"]);
+        assert_eq!(album.tracks.len(), 2);
+        assert_eq!(album.tracks[0].release_track_id, "rel-trk-1");
+        assert_eq!(album.tracks[1].release_track_id, "rel-trk-2");
         assert_eq!(
-            album.track_artist_sorts,
-            vec![Some("Cure, The feat. Guest, Special".to_string()), None]
+            album.tracks[0].artist_sort.as_deref(),
+            Some("Cure, The feat. Guest, Special")
         );
+        assert_eq!(album.tracks[1].artist_sort, None);
         assert_eq!(
-            album.track_artist_ids,
-            vec![
-                vec!["artist-cure".to_string(), "artist-guest".to_string()],
-                vec![],
-            ]
+            album.tracks[0].artist_ids,
+            vec!["artist-cure".to_string(), "artist-guest".to_string()]
         );
+        assert!(album.tracks[1].artist_ids.is_empty());
     }
 
     #[test]
