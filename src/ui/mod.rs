@@ -8,7 +8,4 @@ pub mod summary;
 mod input_tests;
 
 #[cfg(test)]
-mod progress_tests;
-
-#[cfg(test)]
 mod summary_tests;

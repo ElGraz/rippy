@@ -32,7 +32,6 @@ pub(crate) fn confirm_from<R: BufRead, W: Write>(
 /// Prompt the user for a yes/no confirmation.
 ///
 /// Accepts "y" or "yes" for true; everything else (including empty) is false.
-#[must_use]
 pub fn confirm(prompt: &str) -> Result<bool> {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
@@ -64,7 +63,6 @@ pub(crate) fn choose_from<T, R: BufRead, W: Write>(
 /// Prompt the user to select from numbered options, then return the chosen option.
 ///
 /// Keeps asking until the user enters a valid index in `[1..=options.len()]`.
-#[must_use]
 pub fn choose<T>(prompt: &str, options: Vec<T>) -> Result<T> {
     let stdin = io::stdin();
     let mut reader = stdin.lock();

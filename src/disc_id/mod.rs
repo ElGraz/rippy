@@ -131,7 +131,6 @@ pub(crate) fn compute_from_offsets(
 }
 
 /// Compute a MusicBrainz Disc ID and submission URL from the CD's TOC data.
-#[must_use]
 pub fn compute(
     device: &mut CdDevice,
     first_track: u32,

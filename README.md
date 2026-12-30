@@ -57,13 +57,13 @@ Here's an example:
 
   Ready to rip? [y/N] y
 
-  Track 1/6 — One
+  [1/6] One -> /home/user/Music/Example Band/Example Album/01 - One.flac
   ◜ 💿 ████████████████░░░░░░░░░░░░░░░░░ [ 48%]  14.2x  ETA 0:08
 ```
 
 Now, confirm and chill. Rippy will do the rest! 😀
 
-Tracks are saved to `<base_path>/<Album Artist>/<Album>/<NN> - <Title>.flac` (with a `Disc N/` subfolder for multi-disc albums) and tagged automatically with all available MusicBrainz metadata.
+Tracks are saved to `<base_path>/<Album Artist>/<Album>/<NN> - <Title>.flac` (with a `Disc_N/` subfolder for multi-disc albums) and tagged automatically with all available MusicBrainz metadata.
 
 ## Usage & Configuration
 

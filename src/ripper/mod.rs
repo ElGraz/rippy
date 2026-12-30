@@ -184,6 +184,8 @@ unsafe extern "C" fn read_cb(
     inpos: std::ffi::c_long,
     raw_status: libcdio_sys::paranoia_cb_mode_t,
 ) {
+    // C enum underlying signedness varies across platforms/bindgen targets.
+    #[allow(clippy::unnecessary_cast)]
     let raw_u32 = raw_status as u32;
     let Some(status) = ParanoiaStatus::from_raw(raw_u32) else {
         return;
@@ -755,10 +757,7 @@ mod tests {
 
     #[test]
     fn user_interrupted_downcasts_even_when_wrapped_with_context() {
-        let err: anyhow::Error = Err::<(), _>(UserInterrupted)
-            .map_err(anyhow::Error::new)
-            .map_err(|e| e.context("Ripping track 3"))
-            .unwrap_err();
+        let err: anyhow::Error = anyhow::Error::new(UserInterrupted).context("Ripping track 3");
         assert!(err.downcast_ref::<UserInterrupted>().is_some());
         assert!(format!("{:#}", err).contains("User interrupted"));
     }
