@@ -14,7 +14,7 @@ const MAX_AUDIO_TRACKS: u32 = 99;
 /// On multisession / Enhanced CDs (CD-Extra), the MusicBrainz Disc ID spec
 /// subtracts 11,400 sectors (lead-out + lead-in + pregap between sessions)
 /// from the lead-out position of the last audio track.
-const MULTISESSION_OFFSET: i32 = 11_400;
+pub(crate) const MULTISESSION_OFFSET: i32 = 11_400;
 
 pub(crate) fn lead_out_offset(
     last_audio_last_sector: i32,
@@ -154,6 +154,15 @@ pub fn compute(
     }
 
     let lead_out_lba = device.track_last_sector(last_track as u8)?;
+    let needs_multisession_adjust = if has_trailing_data {
+        let already_adjusted = device
+            .track_first_sector((last_track + 1) as u8)
+            .ok()
+            .is_some_and(|next_start| lead_out_lba < next_start.saturating_sub(1));
+        !already_adjusted
+    } else {
+        false
+    };
     let mut track_lbas = Vec::with_capacity(total_tracks as usize);
     for t in first_track..=last_track {
         track_lbas.push(device.track_first_sector(t as u8)?);
@@ -164,7 +173,7 @@ pub fn compute(
         last_track,
         lead_out_lba,
         &track_lbas,
-        has_trailing_data,
+        needs_multisession_adjust,
     )
 }
 

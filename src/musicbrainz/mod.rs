@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::models::{AlbumMetadata, UNKNOWN_ARTIST, UNKNOWN_TITLE};
 
-const MAX_ATTEMPTS: usize = 3;
+const MAX_RETRIES: usize = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_NAME"),
@@ -217,17 +217,22 @@ fn push_genres_and_tags(
 ) {
     if let Some(genres) = genres {
         weighted.extend(genres.iter().filter_map(|g| {
+            let name = g.name.trim();
             let count = g.count.unwrap_or(100);
-            (count > 0).then(|| (g.name.clone(), count))
+            (!name.is_empty() && count > 0).then(|| (name.to_string(), count))
         }));
     }
     if let Some(tags) = tags {
         weighted.extend(tags.iter().filter_map(|t| {
+            let name = t.name.trim();
+            if name.is_empty() {
+                return None;
+            }
             let count = t.count.unwrap_or(1);
             u32::try_from(count)
                 .ok()
                 .filter(|&c| c > 0)
-                .map(|c| (t.name.clone(), c))
+                .map(|c| (name.to_string(), c))
         }));
     }
 }
@@ -256,6 +261,59 @@ pub fn extract_top_genres(
         .collect()
 }
 
+fn retry_delay(retry_index: usize) -> Duration {
+    RETRY_BASE_DELAY * (1u32 << retry_index)
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    status == 429 || (500..=599).contains(&status)
+}
+
+fn is_retryable_musicbrainz_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("service unavailable")
+}
+
+fn is_retryable_parse_error(status: u16, err: &musicbrainz_rs::ParsingError) -> bool {
+    if is_retryable_status(status) {
+        return true;
+    }
+    if let Some(mb) = err.as_musicbrainz_error() {
+        return !mb.is_not_found() && is_retryable_musicbrainz_error_msg(&mb.to_string());
+    }
+    matches!(
+        err,
+        musicbrainz_rs::ParsingError::ApiResponseError { source, .. } if source.is_retryable()
+    )
+}
+
+enum AttemptOutcome<T> {
+    Ok(Option<T>),
+    Retry(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+fn execute_with_retries<T>(
+    max_retries: usize,
+    mut sleep: impl FnMut(Duration),
+    mut attempt: impl FnMut() -> AttemptOutcome<T>,
+) -> Result<Option<T>> {
+    for retry_idx in 0..=max_retries {
+        match attempt() {
+            AttemptOutcome::Ok(val) => return Ok(val),
+            AttemptOutcome::Fatal(err) => return Err(err),
+            AttemptOutcome::Retry(_) if retry_idx < max_retries => {
+                sleep(retry_delay(retry_idx));
+            }
+            AttemptOutcome::Retry(err) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
 fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>> {
     let client = MusicBrainzClient::new(USER_AGENT);
     let uri = client
@@ -274,39 +332,49 @@ fn fetch_discid_with_retry(disc_id: &str) -> Result<Option<DiscidLookupResponse>
             anyhow::Error::new(e).context(format!("Invalid MusicBrainz URI for disc ID '{disc_id}'"))
         })?;
 
-    for attempt in 1..=MAX_ATTEMPTS {
+    let total_attempts = MAX_RETRIES + 1;
+    execute_with_retries(MAX_RETRIES, thread::sleep, || {
         let mut request = ApiRequest::builder()
             .uri(uri.clone())
             .verb(HTTPVerb::Get)
+            .max_tries(1)
             .parser(MusicBrainzParser::<DiscidLookupResponse>::default())
             .build();
 
         let response = match request.send(&client.api_client) {
             Ok(resp) => resp,
-            Err(e) if attempt < MAX_ATTEMPTS => {
-                let delay = RETRY_BASE_DELAY * attempt as u32;
-                let _ = e;
-                thread::sleep(delay);
-                continue;
-            }
             Err(e) => {
-                return Err(anyhow::Error::new(e).context(format!(
-                    "MusicBrainz HTTP request failed after {MAX_ATTEMPTS} attempts"
+                return AttemptOutcome::Retry(anyhow::Error::new(e).context(format!(
+                    "MusicBrainz HTTP request failed after {total_attempts} attempts"
                 )));
             }
         };
 
-        match response.parse() {
-            Ok(data) => return Ok(Some(data)),
-            Err(e) if e.as_musicbrainz_error().is_some_and(|mb| mb.is_not_found()) => {
-                return Ok(None);
-            }
-            Err(e) => {
-                return Err(anyhow::Error::new(e).context("Failed to parse MusicBrainz response"));
-            }
+        let status = response.inner.data.status().as_u16();
+        if status == 404 {
+            return AttemptOutcome::Ok(None);
         }
-    }
-    unreachable!()
+        if is_retryable_status(status) {
+            return AttemptOutcome::Retry(anyhow::anyhow!(
+                "MusicBrainz returned HTTP {status} after {total_attempts} attempts"
+            ));
+        }
+
+        match response.parse() {
+            Ok(data) => AttemptOutcome::Ok(Some(data)),
+            Err(e) if e.as_musicbrainz_error().is_some_and(|mb| mb.is_not_found()) => {
+                AttemptOutcome::Ok(None)
+            }
+            Err(e) if is_retryable_parse_error(status, &e) => AttemptOutcome::Retry(
+                anyhow::Error::new(e).context(format!(
+                    "MusicBrainz transient error after {total_attempts} attempts"
+                )),
+            ),
+            Err(e) => AttemptOutcome::Fatal(
+                anyhow::Error::new(e).context("Failed to parse MusicBrainz response"),
+            ),
+        }
+    })
 }
 
 pub(crate) fn parse_cdstub(disc_id: &str, stub: CdStubResponse) -> AlbumMetadata {
@@ -419,8 +487,14 @@ pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<Album
 
         let genre = extract_top_genres(rg, release.genres.as_deref(), release.tags.as_deref());
 
+        let title = if release.title.trim().is_empty() {
+            UNKNOWN_TITLE.to_string()
+        } else {
+            release.title
+        };
+
         albums.push(AlbumMetadata {
-            title: release.title,
+            title,
             artist,
             album_artist_sort,
             album_id: release.id,
@@ -1147,5 +1221,195 @@ mod tests {
                 vec![],
             ]
         );
+    }
+
+    #[test]
+    fn retry_delay_increases_exponentially() {
+        assert_eq!(retry_delay(0), Duration::from_millis(500));
+        assert_eq!(retry_delay(1), Duration::from_millis(1000));
+        assert_eq!(retry_delay(2), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn is_retryable_status_identifies_rate_limit_and_5xx() {
+        assert!(is_retryable_status(429));
+        assert!(is_retryable_status(500));
+        assert!(is_retryable_status(502));
+        assert!(is_retryable_status(503));
+        assert!(is_retryable_status(504));
+        assert!(!is_retryable_status(200));
+        assert!(!is_retryable_status(400));
+        assert!(!is_retryable_status(401));
+        assert!(!is_retryable_status(403));
+        assert!(!is_retryable_status(404));
+    }
+
+    #[test]
+    fn is_retryable_musicbrainz_error_msg_identifies_transient_errors() {
+        assert!(is_retryable_musicbrainz_error_msg(
+            "Your requests are exceeding the allowable rate limit."
+        ));
+        assert!(is_retryable_musicbrainz_error_msg("Service Unavailable"));
+        assert!(is_retryable_musicbrainz_error_msg("Too Many Requests"));
+        assert!(is_retryable_musicbrainz_error_msg(
+            "Server temporarily unavailable"
+        ));
+        assert!(!is_retryable_musicbrainz_error_msg("Not Found"));
+        assert!(!is_retryable_musicbrainz_error_msg("Invalid discid"));
+    }
+
+    #[test]
+    fn execute_with_retries_retries_3_times_with_increasing_delay() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let res: Result<Option<u32>> = execute_with_retries(
+            MAX_RETRIES,
+            |d| sleeps.push(d),
+            || {
+                attempts += 1;
+                AttemptOutcome::Retry(anyhow::anyhow!("HTTP 503"))
+            },
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts, 4); // 1 initial + 3 retries
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_millis(500),
+                Duration::from_millis(1000),
+                Duration::from_millis(2000),
+            ]
+        );
+    }
+
+    #[test]
+    fn execute_with_retries_succeeds_after_transient_failures() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let res = execute_with_retries(
+            MAX_RETRIES,
+            |d| sleeps.push(d),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    AttemptOutcome::Retry(anyhow::anyhow!("HTTP 503"))
+                } else {
+                    AttemptOutcome::Ok(Some("ok"))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(res, Some("ok"));
+        assert_eq!(attempts, 3);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_millis(500), Duration::from_millis(1000)]
+        );
+    }
+
+    #[test]
+    fn execute_with_retries_stops_immediately_on_not_found_and_fatal_errors() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let not_found: Result<Option<u32>> = execute_with_retries(
+            MAX_RETRIES,
+            |d| sleeps.push(d),
+            || {
+                attempts += 1;
+                AttemptOutcome::Ok(None)
+            },
+        );
+        assert_eq!(not_found.unwrap(), None);
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+
+        let mut fatal_attempts = 0usize;
+        let fatal: Result<Option<u32>> = execute_with_retries(
+            MAX_RETRIES,
+            |d| sleeps.push(d),
+            || {
+                fatal_attempts += 1;
+                AttemptOutcome::Fatal(anyhow::anyhow!("400 Bad Request"))
+            },
+        );
+        assert!(fatal.is_err());
+        assert_eq!(fatal_attempts, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn extract_top_genres_trims_and_skips_blank_names() {
+        let rg = ReleaseGroup {
+            genres: Some(vec![
+                make_genre("   ", Some(100)),
+                make_genre("", Some(90)),
+                make_genre("  Rock  ", Some(20)),
+            ]),
+            tags: Some(vec![
+                make_tag("\t\n ", Some(50)),
+                make_tag("  rock\t", Some(15)),
+                make_tag("  Post-Punk ", Some(10)),
+            ]),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            extract_top_genres(Some(&rg), None, None),
+            vec!["Rock", "Post-Punk"]
+        );
+    }
+
+    #[test]
+    fn parse_releases_falls_back_to_unknown_title_when_blank() {
+        let make_release_with_title = |title: &str| Release {
+            id: "rel-blank".to_string(),
+            title: title.to_string(),
+            status_id: None,
+            status: None,
+            date: None,
+            country: None,
+            quality: None,
+            barcode: None,
+            disambiguation: None,
+            packaging_id: None,
+            packaging: None,
+            relations: None,
+            release_group: None,
+            artist_credit: None,
+            media: Some(vec![Media {
+                id: "med-1".to_string(),
+                discs: None,
+                title: None,
+                position: Some(1),
+                track_count: 0,
+                disc_count: None,
+                format_id: None,
+                format: None,
+                tracks: Some(vec![]),
+                track_offset: None,
+                data_tracks: None,
+            }]),
+            label_info: None,
+            tags: None,
+            aliases: None,
+            genres: None,
+            annotation: None,
+            asin: None,
+            text_representation: None,
+            cover_art_archive: None,
+            release_events: None,
+            score: None,
+        };
+
+        let albums = parse_releases(
+            "DISC_BLANK",
+            vec![
+                make_release_with_title(""),
+                make_release_with_title("   \t "),
+            ],
+        );
+        assert_eq!(albums.len(), 2);
+        assert_eq!(albums[0].title, UNKNOWN_TITLE);
+        assert_eq!(albums[1].title, UNKNOWN_TITLE);
     }
 }
