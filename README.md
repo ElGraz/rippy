@@ -1,24 +1,28 @@
-# Rippy! [![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/ElGraz/rippy)](https://github.com/ElGraz/rippy/releases/latest)
+# Rippy — CLI Audio CD to Lossless FLAC Ripper for Linux & macOS
 
-Fast, minimalist **Linux & macOS CLI audio CD to lossless FLAC ripper** written in Rust, with `libcdio`/`cdparanoia` error correction and automatic **MusicBrainz** metadata tagging.
+[![Test](https://github.com/ElGraz/rippy/actions/workflows/test.yml/badge.svg)](https://github.com/ElGraz/rippy/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/ElGraz/rippy)](https://github.com/ElGraz/rippy/releases/latest)
+[![License: AGPL v3](https://img.shields.io/github/license/ElGraz/rippy)](https://github.com/ElGraz/rippy/blob/main/LICENSE)
 
-I like my physical media, but sometimes it is convenient to have a digital copy at hand.
+**Rippy** is a fast, minimalist **command-line audio CD (CDDA) to lossless FLAC ripper** for **Linux and macOS**, written in Rust. It combines **`libcdio` / `cdparanoia` error correction** with automatic **MusicBrainz** Disc ID lookup and **Picard-compatible Vorbis tagging** in a single binary — zero shell-script glue or bloated GUI required.
 
-Current available software for Linux and macOS can be "too much" or "too old".
+## Why Rippy?
 
-This should be easy — all you need is to glue together what's already available, the Unix way.
+I like my physical media, but sometimes it is convenient to have a lossless digital copy at hand.
 
-So I made it simple: `Rippy`!
+Existing CD ripping software on Linux and macOS is often either "too much" (heavy desktop GUIs) or "too old" (fragile chains of Perl/Python/shell wrappers like `abcde`, `whipper`, or `morituri` that break across distro upgrades, or Windows-only tools like Exact Audio Copy / EAC and dBpoweramp).
+
+Ripping an audio CD to properly tagged FLAC files should be effortless — insert a disc, run one command, confirm, and get clean, accurately extracted, MusicBrainz-tagged `.flac` tracks. So I built **Rippy**.
 
 ## Features
 
 Rips audio CDs (CDDA) to lossless FLAC with automatic MusicBrainz metadata tagging — just what's needed, simple and efficient:
 
-- **Accurate CDDA extraction** via `libcdio` and `cdparanoia` error correction (handles jitter, scratches, and Enhanced / multisession CDs).
+- **Accurate CDDA extraction** via `libcdio` and `cdparanoia` error correction (handles jitter, scratches, Mixed-Mode, and Enhanced / multisession CDs).
 - **Automatic MusicBrainz lookup** using the computed Disc ID, with interactive selection for multi-release matches, CDStub fallback, and a direct submission URL for unknown discs.
 - **Rich Picard-compatible FLAC tags** (Vorbis comments) written automatically — artist & sort names, release/original dates, genres, labels, catalog numbers, multi-disc info, compilation flags, and MusicBrainz IDs.
-- **Safe & atomic output**: writes to `.part` files before renaming so an interrupted rip (`Ctrl+C`) never leaves half-written FLACs behind, with sanitized cross-platform filenames.
-- **Smooth terminal UI**: live spinners during drive/lookup steps, smooth progress bar with paranoia status icons, read speed (`x`), and ETA.
+- **Pipelined & atomic output**: overlaps CDDA sector reads with background FLAC encoding, writing to `.part` files before renaming so an interrupted rip (`Ctrl+C`) never leaves half-written FLACs behind, with sanitized cross-platform filenames.
+- **Smooth terminal UI**: live spinners during drive/lookup steps, smooth progress bar with paranoia status icons, read speed (`x`), ETA, and a post-rip health summary.
 
 ## How it Works
 
@@ -117,6 +121,14 @@ On macOS, Xcode Command Line Tools are enough (`libcdio-sys` automatically build
 xcode-select --install
 ```
 
+### Install with Cargo
+
+Once system dependencies are installed (see above), you can install `rippy` directly with Cargo:
+
+```bash
+cargo install --git https://github.com/ElGraz/rippy
+```
+
 ### Building from Source
 
 Requires Rust (2024 edition / `cargo`):
@@ -132,14 +144,32 @@ Or run directly with `cargo run --release`.
 
 ## FLAC Metadata Tags
 
-Rippy writes standard Vorbis comments compatible with MusicBrainz Picard and modern players:
+Rippy writes standard Vorbis comments compatible with MusicBrainz Picard, Navidrome, Jellyfin, Plex, MPD, and modern audio players:
 
 - **Core**: `TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`, `ARTISTSORT`, `ALBUMARTISTSORT`, `GENRE`, `DATE`, `ORIGINALDATE`, `ORIGINALYEAR`
 - **Track & Disc**: `TRACKNUMBER`, `TRACKTOTAL`, `TOTALTRACKS`, `DISCNUMBER`, `DISCTOTAL`, `TOTALDISCS`, `DISCSUBTITLE`, `COMPILATION`
 - **Release info**: `LABEL`, `CATALOGNUMBER`, `BARCODE`, `ASIN`, `MEDIA`, `RELEASETYPE`, `RELEASESTATUS`, `RELEASEPACKAGING`, `RELEASECOUNTRY`, `SCRIPT`, `LANGUAGE`
 - **MusicBrainz IDs**: `MUSICBRAINZ_DISCID`, `MUSICBRAINZ_ALBUMID`, `MUSICBRAINZ_RELEASEGROUPID`, `MUSICBRAINZ_TRACKID`, `MUSICBRAINZ_RELEASETRACKID`, `MUSICBRAINZ_ARTISTID`, `MUSICBRAINZ_ALBUMARTISTID`
 
+## Rippy vs. Other Linux & macOS CD Rippers
+
+| Tool | Interface | Language | Paranoia Error Correction | Automatic MusicBrainz FLAC Tagging | Setup Complexity |
+| --- | --- | --- | --- | --- | --- |
+| **Rippy** | CLI / TUI | Rust | Yes (`libcdio-paranoia`) | Built-in (Picard-compatible Vorbis tags + CDStub fallback) | Single binary, zero config needed |
+| `abcde` | CLI | Shell / Perl | External (`cdparanoia`) | External tools & config scripts | Large `.abcde.conf` + many helper binaries |
+| `whipper` | CLI | Python | External (`cd-paranoia`) | Built-in | Python runtime + `cd-paranoia` + `cdrdao` |
+| Fre:ac / Asunder | GUI | C++ / C | Yes | Partial / CDDB / MusicBrainz | Full desktop GUI environment |
+
+## FAQ
+
+### How do I rip an audio CD to lossless FLAC on Linux or macOS from the terminal?
+Install `rippy`, insert an audio CD into your optical drive, and run `rippy`. It automatically detects your drive (e.g. `/dev/sr0` on Linux or `/dev/diskN` on macOS), computes the MusicBrainz Disc ID, fetches track and album metadata, and encodes every track to highest-compression lossless FLAC.
+
+### Does Rippy handle scratched CDs, Enhanced CDs (CD-Extra), and multi-disc albums?
+Yes. Rippy uses `libcdio-paranoia` to correct jitter and recover from scratches (reporting any sector issues in a post-rip summary), handles Enhanced / multisession CDs without reading into trailing data tracks, and automatically organizes multi-disc releases into `Disc_N/` subfolders with `DISCNUMBER` and `DISCTOTAL` tags.
+
 ## Future Enhancements
 
 - Support custom file naming templates.
 - Optional cover art embedding from the Cover Art Archive.
+
