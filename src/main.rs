@@ -252,6 +252,7 @@ fn main() {
         &mut device,
         first_track,
         total_tracks,
+        has_trailing_data,
         &rip_metadata,
         &config.base_path,
     ) {
@@ -290,12 +291,15 @@ fn rip_tracks(
     device: &mut cdio::CdDevice,
     first_track: u32,
     total_tracks: u32,
+    has_trailing_data: bool,
     metadata: &AlbumMetadata,
     base_path: &std::path::Path,
 ) -> Result<Vec<ripper::TrackRipReport>> {
     let mut reports = Vec::with_capacity(total_tracks as usize);
+    let last_audio_track = first_track + total_tracks - 1;
     for track_idx in first_track..first_track + total_tracks {
         let track_meta = TrackMetadata::from_album(track_idx, first_track, metadata);
+        let is_last_audio_before_data = has_trailing_data && track_idx == last_audio_track;
         let stats = ripper::rip_and_encode_track(
             device,
             track_idx,
@@ -303,6 +307,7 @@ fn rip_tracks(
             &track_meta,
             metadata,
             base_path,
+            is_last_audio_before_data,
         )?;
         reports.push(ripper::TrackRipReport {
             number: track_meta.number,

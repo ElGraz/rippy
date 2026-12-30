@@ -1,7 +1,7 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,6 +38,41 @@ fn non_empty_trimmed(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|v| !v.is_empty())
 }
 
+fn parse_config(raw: &str, home: Option<&Path>) -> Result<Config> {
+    let mut config: Config = toml::from_str(raw)?;
+    if let Some(base_str) = config.base_path.to_str() {
+        config.base_path = expand_tilde(base_str, home);
+    }
+    Ok(config)
+}
+
+fn prompt_base_path<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    default_path: PathBuf,
+    home: Option<&Path>,
+) -> Result<PathBuf> {
+    write!(
+        writer,
+        "No config found. Where to save your music? (Default {})\n> ",
+        default_path.display()
+    )?;
+    writer.flush()?;
+
+    let mut input = String::new();
+    let bytes_read = reader.read_line(&mut input)?;
+    if bytes_read == 0 {
+        return Err(anyhow!("Unexpected end of input."));
+    }
+    let trimmed = input.trim();
+
+    Ok(if trimmed.is_empty() {
+        default_path
+    } else {
+        expand_tilde(trimmed, home)
+    })
+}
+
 impl Config {
     /// Returns the CD device path to use: CLI override takes precedence over
     /// `config.toml`, and empty/whitespace values fall back to autodetection (`None`).
@@ -48,32 +83,22 @@ impl Config {
 
     pub fn load() -> Result<Self> {
         let dirs = xdg::BaseDirectories::with_prefix("rippy");
+        let home = std::env::var_os("HOME").map(PathBuf::from);
 
         if let Some(path) = dirs.find_config_file("config.toml") {
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
-            return toml::from_str(&raw)
+            return parse_config(&raw, home.as_deref())
                 .with_context(|| format!("Failed to parse {}", path.display()));
         }
 
         let default_path = default_base_path();
-        eprint!(
-            "No config found. Where to save your music? (Default {})\n> ",
-            default_path.display()
-        );
-        io::stderr().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let trimmed = input.trim();
-
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut stdin = io::stdin().lock();
+        let mut stderr = io::stderr();
+        let base_path =
+            prompt_base_path(&mut stdin, &mut stderr, default_path, home.as_deref())?;
         let config = Self {
-            base_path: if trimmed.is_empty() {
-                default_path
-            } else {
-                expand_tilde(trimmed, home.as_deref())
-            },
+            base_path,
             device: None,
         };
 
@@ -189,5 +214,69 @@ mod tests {
             without_device.effective_device(Some("/dev/sr0")),
             Some("/dev/sr0")
         );
+    }
+
+    #[test]
+    fn parse_config_expands_tilde_in_base_path() {
+        let home = Path::new("/home/alice");
+
+        let with_tilde = parse_config(r#"base_path = "~/Music""#, Some(home)).unwrap();
+        assert_eq!(with_tilde.base_path, PathBuf::from("/home/alice/Music"));
+
+        let bare_tilde = parse_config(r#"base_path = "~""#, Some(home)).unwrap();
+        assert_eq!(bare_tilde.base_path, PathBuf::from("/home/alice"));
+
+        let absolute = parse_config(r#"base_path = "/srv/music""#, Some(home)).unwrap();
+        assert_eq!(absolute.base_path, PathBuf::from("/srv/music"));
+
+        let no_home = parse_config(r#"base_path = "~/Music""#, None).unwrap();
+        assert_eq!(no_home.base_path, PathBuf::from("~/Music"));
+    }
+
+    #[test]
+    fn prompt_base_path_errors_on_eof_and_handles_default_or_tilde() {
+        let home = Path::new("/home/alice");
+        let default = PathBuf::from("/home/alice/Music");
+
+        // EOF must return an error instead of silently accepting default.
+        let mut out = Vec::new();
+        let err = prompt_base_path(
+            &mut io::Cursor::new(""),
+            &mut out,
+            default.clone(),
+            Some(home),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Unexpected end of input"));
+
+        // Pressing Enter selects the default path.
+        let res = prompt_base_path(
+            &mut io::Cursor::new("\n"),
+            &mut Vec::new(),
+            default.clone(),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(res, default);
+
+        // Entering a tilde path expands against HOME.
+        let res = prompt_base_path(
+            &mut io::Cursor::new("~/Audio\n"),
+            &mut Vec::new(),
+            default.clone(),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(res, PathBuf::from("/home/alice/Audio"));
+
+        // Entering an absolute path preserves it.
+        let res = prompt_base_path(
+            &mut io::Cursor::new("/mnt/flac\n"),
+            &mut Vec::new(),
+            default,
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(res, PathBuf::from("/mnt/flac"));
     }
 }

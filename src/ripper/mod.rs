@@ -375,11 +375,47 @@ fn encode_pipelined<W: Write + Seek + Send>(
             .map_err(|_| anyhow!("FLAC encoder thread panicked on track {track_num}"))?;
 
         if send_failed {
-            return enc_res.and(read_res);
+            enc_res?;
+            return read_res
+                .and_then(|()| Err(anyhow!("FLAC encoder exited early on track {track_num}")));
         }
         read_res?;
         enc_res
     })
+}
+
+/// Computes the effective last readable audio sector for a track.
+///
+/// On multisession / Enhanced CDs (CD-Extra), the TOC places the trailing data
+/// track 11,400 sectors (lead-out + lead-in + pregap) after session 1 ends.
+/// `libcdio-paranoia` already subtracts this gap in `cdio_cddap_track_lastsector`
+/// when `FixupTOC` detects CD-Extra (`raw_end_sector < next_track_first_sector - 1`),
+/// but falls back to `next_track_first_sector - 1` when multisession detection is
+/// unavailable or for single-audio-track CD-Extra discs. In that fallback case we
+/// subtract `MULTISESSION_OFFSET` ourselves so `cdparanoia` does not read into
+/// the unreadable inter-session gap.
+fn effective_end_sector(
+    raw_end_sector: i32,
+    next_track_first_sector: Option<i32>,
+    is_last_audio_before_data: bool,
+) -> Result<i32> {
+    if !is_last_audio_before_data {
+        return Ok(raw_end_sector);
+    }
+    let already_adjusted = next_track_first_sector
+        .is_some_and(|next_start| raw_end_sector < next_start.saturating_sub(1));
+    if already_adjusted {
+        return Ok(raw_end_sector);
+    }
+    raw_end_sector
+        .checked_sub(crate::disc_id::MULTISESSION_OFFSET)
+        .ok_or_else(|| {
+            anyhow!(
+                "Multisession end sector underflow: {} - {}",
+                raw_end_sector,
+                crate::disc_id::MULTISESSION_OFFSET
+            )
+        })
 }
 
 // --- rip_and_encode_track -------------------------------------------------
@@ -391,6 +427,7 @@ pub fn rip_and_encode_track(
     meta: &TrackMetadata,
     album: &AlbumMetadata,
     base_path: &std::path::Path,
+    is_last_audio_before_data: bool,
 ) -> Result<ParanoiaStats> {
     use anyhow::Context;
 
@@ -403,7 +440,14 @@ pub fn rip_and_encode_track(
     progress::print_track_header(meta.number, total_tracks, &meta.title, &output_path);
 
     let start_sector = device.track_first_sector(cd_track as u8)?;
-    let end_sector = device.track_last_sector(cd_track as u8)?;
+    let raw_end_sector = device.track_last_sector(cd_track as u8)?;
+    let next_track_first = if is_last_audio_before_data {
+        device.track_first_sector((cd_track + 1) as u8).ok()
+    } else {
+        None
+    };
+    let end_sector =
+        effective_end_sector(raw_end_sector, next_track_first, is_last_audio_before_data)?;
     if end_sector < start_sector {
         return Err(anyhow!(
             "Invalid sector range for track {} (CD track {}): start={}, end={}",
@@ -829,5 +873,88 @@ mod tests {
         assert_eq!(found, vec![t2_path]);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn effective_end_sector_handles_normal_and_multisession_tracks() {
+        // Non-last audio track (or non-Enhanced CD): never adjusted.
+        assert_eq!(effective_end_sector(29_999, Some(30_000), false).unwrap(), 29_999);
+        assert_eq!(effective_end_sector(29_999, None, false).unwrap(), 29_999);
+
+        // Last audio track before data when libcdio did NOT subtract the 11,400-sector gap.
+        assert_eq!(
+            effective_end_sector(29_999, Some(30_000), true).unwrap(),
+            29_999 - crate::disc_id::MULTISESSION_OFFSET
+        );
+        assert_eq!(
+            effective_end_sector(29_999, None, true).unwrap(),
+            29_999 - crate::disc_id::MULTISESSION_OFFSET
+        );
+
+        // Last audio track before data when libcdio ALREADY subtracted the 11,400-sector gap:
+        // must NOT double-subtract.
+        let already_adjusted = 30_000 - crate::disc_id::MULTISESSION_OFFSET - 1;
+        assert_eq!(
+            effective_end_sector(already_adjusted, Some(30_000), true).unwrap(),
+            already_adjusted
+        );
+
+        // Underflow returns an error.
+        assert!(effective_end_sector(i32::MIN, None, true).is_err());
+    }
+
+    #[test]
+    fn encode_pipelined_propagates_encoder_failure_even_when_producer_succeeds() {
+        struct FailingWriter {
+            written: usize,
+            fail: Arc<AtomicBool>,
+        }
+
+        impl Write for FailingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail.load(Ordering::Acquire) {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "disk full"));
+                }
+                self.written += buf.len();
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Seek for FailingWriter {
+            fn seek(&mut self, _pos: io::SeekFrom) -> io::Result<u64> {
+                Ok(self.written as u64)
+            }
+        }
+
+        let fail = Arc::new(AtomicBool::new(false));
+        let writer = FailingWriter {
+            written: 0,
+            fail: Arc::clone(&fail),
+        };
+        let encoder = FlacSampleWriter::new_cdda(writer, Options::fast(), None).unwrap();
+        // Trigger I/O errors on all writes after the FLAC header is written.
+        fail.store(true, Ordering::Release);
+
+        let sector = vec![1234i16; SAMPLES_PER_SECTOR];
+        let res = encode_pipelined(encoder, 3, |push| {
+            // Produce enough sectors to fill multiple chunks + a tail chunk.
+            for _ in 0..(SECTORS_PER_CHUNK * 4 + 3) {
+                if push(&sector).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+
+        let err = res.expect_err("encode_pipelined must never return Ok(()) when encoder fails");
+        let msg = format!("{:#}", err);
+        assert!(
+            msg.contains("track 3"),
+            "expected track number in error message, got: {msg}"
+        );
     }
 }

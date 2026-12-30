@@ -1,5 +1,5 @@
 use owo_colors::OwoColorize;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -177,6 +177,20 @@ impl ProgressBar {
         total_sectors: u32,
         glyph_lookup: fn(u8) -> &'static str,
     ) -> Self {
+        Self::start_with_tty(
+            start_sector,
+            total_sectors,
+            glyph_lookup,
+            std::io::stdout().is_terminal(),
+        )
+    }
+
+    fn start_with_tty(
+        start_sector: i32,
+        total_sectors: u32,
+        glyph_lookup: fn(u8) -> &'static str,
+        is_tty: bool,
+    ) -> Self {
         let shared = Arc::new(ProgressShared {
             start_sector,
             total_sectors,
@@ -189,40 +203,41 @@ impl ProgressBar {
             render_lock: Mutex::new(()),
         });
 
-        let thread_shared = Arc::clone(&shared);
-        let handle = thread::spawn(move || {
-            let mut tick: usize = 0;
-            while !thread_shared.finished.load(Ordering::Acquire) {
-                {
-                    let _guard = thread_shared.render_lock.lock();
-                    if !thread_shared.paused.load(Ordering::Acquire)
-                        && !thread_shared.finished.load(Ordering::Acquire)
+        let handle = if is_tty {
+            let thread_shared = Arc::clone(&shared);
+            Some(thread::spawn(move || {
+                let mut tick: usize = 0;
+                while !thread_shared.finished.load(Ordering::Acquire) {
                     {
-                        let sector = thread_shared.current_sector.load(Ordering::Relaxed);
-                        let glyph = thread_shared.active_glyph(glyph_lookup);
-                        let elapsed = thread_shared.started_at.elapsed();
-                        if let Some(line) = format_progress(
-                            sector,
-                            thread_shared.start_sector,
-                            thread_shared.total_sectors,
-                            glyph,
-                            tick,
-                            elapsed,
-                        ) {
-                            print!("{}", line);
-                            let _ = std::io::stdout().flush();
+                        let _guard = thread_shared.render_lock.lock();
+                        if !thread_shared.paused.load(Ordering::Acquire)
+                            && !thread_shared.finished.load(Ordering::Acquire)
+                        {
+                            let sector = thread_shared.current_sector.load(Ordering::Relaxed);
+                            let glyph = thread_shared.active_glyph(glyph_lookup);
+                            let elapsed = thread_shared.started_at.elapsed();
+                            if let Some(line) = format_progress(
+                                sector,
+                                thread_shared.start_sector,
+                                thread_shared.total_sectors,
+                                glyph,
+                                tick,
+                                elapsed,
+                            ) {
+                                print!("{}", line);
+                                let _ = std::io::stdout().flush();
+                            }
+                            tick = tick.wrapping_add(1);
                         }
-                        tick = tick.wrapping_add(1);
                     }
+                    thread::sleep(TICK_INTERVAL);
                 }
-                thread::sleep(TICK_INTERVAL);
-            }
-        });
+            }))
+        } else {
+            None
+        };
 
-        Self {
-            shared,
-            handle: Some(handle),
-        }
+        Self { shared, handle }
     }
 
     pub fn shared(&self) -> Arc<ProgressShared> {
@@ -239,7 +254,7 @@ impl ProgressBar {
     pub fn set_paused(&self, paused: bool) {
         let _guard = self.shared.render_lock.lock();
         self.shared.paused.store(paused, Ordering::Release);
-        if paused {
+        if paused && self.handle.is_some() {
             print!("\r\x1b[2K");
             let _ = std::io::stdout().flush();
         }
@@ -253,6 +268,8 @@ impl ProgressBar {
         self.shared.finished.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
+            print!("\r\x1b[2K");
+            let _ = std::io::stdout().flush();
         }
     }
 }
@@ -406,5 +423,35 @@ mod tests {
         bar.set_paused(true);
         bar.set_paused(false);
         bar.finish();
+    }
+
+    #[test]
+    fn progress_bar_skips_thread_when_not_tty_and_updates_shared_state() {
+        fn lookup(code: u8) -> &'static str {
+            if code == 1 { "🔧" } else { "💿" }
+        }
+        let bar = ProgressBar::start_with_tty(10, 50, lookup, false);
+        assert!(bar.handle.is_none());
+        let shared = bar.shared();
+        bar.set_sector(25);
+        assert_eq!(shared.current_sector(), 25);
+        shared.set_glyph_code(1);
+        assert_eq!(shared.active_glyph(lookup), "🔧");
+        bar.set_paused(true);
+        bar.set_paused(false);
+        bar.finish();
+    }
+
+    #[test]
+    fn progress_bar_spawns_and_stops_thread_when_tty() {
+        fn lookup(_: u8) -> &'static str {
+            "💿"
+        }
+        let mut bar = ProgressBar::start_with_tty(0, 100, lookup, true);
+        assert!(bar.handle.is_some());
+        bar.set_sector(42);
+        bar.stop_thread();
+        assert!(bar.handle.is_none());
+        assert!(bar.shared.finished.load(Ordering::Acquire));
     }
 }
