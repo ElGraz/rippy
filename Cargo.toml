@@ -5,7 +5,6 @@ edition = "2024"
 description = "Fast, minimalist Linux & macOS CLI audio CD (CDDA) to lossless FLAC ripper with cdparanoia error correction and automatic MusicBrainz tagging"
 license = "AGPL-3.0-only"
 repository = "https://github.com/ElGraz/rippy"
-homepage = "https://github.com/ElGraz/rippy"
 readme = "README.md"
 keywords = ["cd-ripper", "cdda", "flac", "musicbrainz", "cdparanoia"]
 categories = ["command-line-utilities", "multimedia::audio", "multimedia::encoding"]
