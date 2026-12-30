@@ -169,7 +169,7 @@ fn main() {
                 "  Add this CD to MusicBrainz: {}",
                 disc_info.submission_url.cyan()
             );
-            Some(stub)
+            Some(*stub)
         }
         Ok(musicbrainz::LookupResult::NotFound) => {
             status_warn!(

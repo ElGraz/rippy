@@ -11,20 +11,11 @@ fn hash_to_disc_id(hash_input: &str) -> String {
 #[test]
 fn disc_id_format_contains_no_plus_slash_equals() {
     // MusicBrainz disc IDs must only contain [A-Za-z0-9.-_]
-    let input = format!(
-        "{:02X}{:02X}{}",
-        1u8,
-        3u8,
-        (0..100)
-            .map(|_i| format!("{:08X}", 0i32))
-            .collect::<String>()
-    );
-
-    let disc_id = hash_to_disc_id(&input);
+    let info = super::compute_from_offsets(1, 3, 1500, &[0, 500, 1000], false).unwrap();
 
     // Disc IDs are 28 chars of [A-Za-z0-9._-]
-    assert_eq!(disc_id.len(), 28);
-    for ch in disc_id.chars() {
+    assert_eq!(info.id.len(), 28);
+    for ch in info.id.chars() {
         assert!(
             ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-',
             "Disc ID should only contain alphanumeric, '.', '_', or '-' (found '{}')",
@@ -36,19 +27,9 @@ fn disc_id_format_contains_no_plus_slash_equals() {
 #[test]
 fn disc_id_length_is_consistent() {
     // SHA-1 produces 20 bytes = 160 bits.
-    // Base64 of 20 bytes = ceil(160/6) = 28 chars (no padding needed since 20*4/3 = 26.67 → 28 with padding).
-    // After replacing '=', disc ID length should be 28.
-    let input = format!(
-        "{:02X}{:02X}{}",
-        1u8,
-        3u8,
-        (0..100)
-            .map(|_i| format!("{:08X}", 0i32))
-            .collect::<String>()
-    );
-
-    let disc_id = hash_to_disc_id(&input);
-    assert_eq!(disc_id.len(), 28, "Disc ID should be exactly 28 characters");
+    // Base64 of 20 bytes = 28 chars (with '=' replaced by '-').
+    let info = super::compute_from_offsets(1, 1, 1000, &[0], false).unwrap();
+    assert_eq!(info.id.len(), 28, "Disc ID should be exactly 28 characters");
 }
 
 #[test]

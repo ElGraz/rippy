@@ -32,11 +32,10 @@ const PARTIAL_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊'
 /// resolution (`▏▎▍▌▋▊▉█`) for smooth horizontal movement.
 pub(crate) fn render_bar(done: u64, total: u64) -> String {
     let max_eighths = (BAR_WIDTH as u64) * 8;
-    let total_eighths = if total == 0 {
-        0
-    } else {
-        (done.saturating_mul(max_eighths) / total).min(max_eighths) as usize
-    };
+    let total_eighths = done
+        .saturating_mul(max_eighths)
+        .checked_div(total)
+        .map_or(0, |v| v.min(max_eighths) as usize);
     let full = total_eighths / 8;
     let rem = total_eighths % 8;
     let empty = BAR_WIDTH - full - usize::from(rem > 0);
@@ -129,11 +128,6 @@ impl ProgressShared {
             .saturating_add(i32::try_from(self.total_sectors - 1).unwrap_or(i32::MAX));
         let clamped = sector.clamp(self.start_sector, end_sector);
         self.current_sector.fetch_max(clamped, Ordering::Relaxed);
-    }
-
-    /// Updates the latest completed sector.
-    pub fn set_sector(&self, sector: i32) {
-        self.advance_sector(sector);
     }
 
     #[cfg(test)]
@@ -244,7 +238,7 @@ impl ProgressBar {
     }
 
     pub fn set_sector(&self, sector: i32) {
-        self.shared.set_sector(sector);
+        self.shared.advance_sector(sector);
     }
 
     /// Pauses or resumes background rendering. When pausing, acquires the render
@@ -452,5 +446,19 @@ mod tests {
         bar.stop_thread();
         assert!(bar.handle.is_none());
         assert!(bar.shared.finished.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn spin_chars_has_four_elements() {
+        assert_eq!(spin_chars().len(), 4);
+    }
+
+    #[test]
+    fn spin_chars_contains_expected_symbols() {
+        let chars = spin_chars();
+        assert_eq!(chars[0], '◜');
+        assert_eq!(chars[1], '◝');
+        assert_eq!(chars[2], '◞');
+        assert_eq!(chars[3], '◟');
     }
 }

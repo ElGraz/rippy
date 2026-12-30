@@ -34,7 +34,7 @@ pub enum LookupResult {
     /// One or more matching full MusicBrainz releases.
     Releases(Vec<AlbumMetadata>),
     /// No full release matched, but a MusicBrainz CDStub was returned.
-    CdStub(AlbumMetadata),
+    CdStub(Box<AlbumMetadata>),
     /// Neither a release nor a CDStub was found for this Disc ID.
     NotFound,
 }
@@ -414,18 +414,21 @@ pub(crate) fn parse_cdstub(disc_id: &str, stub: CdStubResponse) -> AlbumMetadata
 pub(crate) fn parse_releases(disc_id: &str, releases: Vec<Release>) -> Vec<AlbumMetadata> {
     let mut albums = Vec::new();
     for release in releases {
-        let media_list = release.media.unwrap_or_default();
+        let mut media_list = release.media.unwrap_or_default();
         let disc_count = media_list.len() as u32;
 
-        let target_medium = media_list.iter().find(|m| {
-            m.discs
-                .as_ref()
-                .is_some_and(|discs| discs.iter().any(|d| d.id == disc_id))
-        });
-
-        let Some(active_medium) = target_medium.or_else(|| media_list.first()).cloned() else {
+        let target_idx = media_list
+            .iter()
+            .position(|m| {
+                m.discs
+                    .as_ref()
+                    .is_some_and(|discs| discs.iter().any(|d| d.id == disc_id))
+            })
+            .unwrap_or(0);
+        if target_idx >= media_list.len() {
             continue;
-        };
+        }
+        let active_medium = media_list.swap_remove(target_idx);
 
         let disc_number = active_medium.position.unwrap_or(1);
         let disc_subtitle = active_medium.title.unwrap_or_default();
@@ -553,7 +556,9 @@ pub fn fetch_album_metadata(disc_id: &str) -> Result<LookupResult> {
                 Ok(LookupResult::Releases(albums))
             }
         }
-        DiscidLookupResponse::CdStub(stub) => Ok(LookupResult::CdStub(parse_cdstub(disc_id, stub))),
+        DiscidLookupResponse::CdStub(stub) => {
+            Ok(LookupResult::CdStub(Box::new(parse_cdstub(disc_id, stub))))
+        }
     }
 }
 

@@ -92,7 +92,6 @@ impl CdDevice {
     }
 
     /// Open the underlying CD-DA device and initialize paranoia support.
-    #[must_use]
     pub fn open(&mut self) -> Result<()> {
         if self.is_open {
             return Ok(());
@@ -134,7 +133,6 @@ impl CdDevice {
         Ok(())
     }
 
-    #[must_use]
     pub fn track_count(&mut self) -> Result<u32> {
         self.ensure_open()?;
         let total = unsafe { cdio_cddap_tracks(self.drive) };
@@ -148,7 +146,6 @@ impl CdDevice {
     }
 
     /// Returns whether the given 1-based track contains audio data.
-    #[must_use]
     pub fn is_audio_track(&mut self, track: track_t) -> Result<bool> {
         self.ensure_open()?;
         let res = unsafe { cdio_cddap_track_audiop(self.drive, track) };
@@ -164,7 +161,6 @@ impl CdDevice {
 
     /// Returns `(first_audio_track, audio_track_count, has_trailing_data_track)`.
     /// Excludes trailing data tracks (e.g. Enhanced CD / CD-Extra session 2).
-    #[must_use]
     pub fn audio_track_info(&mut self) -> Result<(u32, u32, bool)> {
         let total = self.track_count()?;
         let mut last_audio = total;
@@ -183,15 +179,8 @@ impl CdDevice {
         }
 
         let mut first_audio = 1u32;
-        while first_audio <= last_audio && !self.is_audio_track(first_audio as track_t)? {
+        while first_audio < last_audio && !self.is_audio_track(first_audio as track_t)? {
             first_audio += 1;
-        }
-
-        if first_audio > last_audio {
-            return Err(anyhow!(
-                "No audio tracks found on disc ({} non-audio track(s) detected).",
-                total
-            ));
         }
 
         let count = last_audio - first_audio + 1;
@@ -217,13 +206,11 @@ impl CdDevice {
         Ok(lba)
     }
 
-    #[must_use]
     pub fn track_first_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
         Self::read_lba(self, track, "first", cdio_cddap_track_firstsector)
     }
 
-    #[must_use]
     pub fn track_last_sector(&mut self, track: track_t) -> Result<i32> {
         self.ensure_open()?;
         Self::read_lba(self, track, "last", cdio_cddap_track_lastsector)
